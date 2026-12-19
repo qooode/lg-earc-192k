@@ -7,8 +7,8 @@
   "iconUri": "icon130.png",
   "rootRequired": true,
   "ipkUrl": "io.earc192k.unlock_1.0.2_all.ipk",
-  "ipkSize": 63244,
+  "ipkSize": 60530,
   "ipkHash": {
-    "sha256": "6a4048a61fd99d2cf942f3ddaa75e667e1fe58929bb6c0b3a245ee34fa3cda99"
+    "sha256": "645c9ddde2bf1b54d91144e4504238ccdb1d02bf870a8082c8de9eeb79e74c4e"
   }
 }
