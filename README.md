@@ -4,7 +4,7 @@ Homebrew Channel app for rooted LG webOS TVs that gets Dolby TrueHD Atmos and Do
 
 Out of the box an LG OLED tells every HDMI source that it only accepts LPCM up to 48 kHz. TrueHD and DD+ 7.1 ride in a carrier that looks like 8-channel 192 kHz audio, so the source (Apple TV 4K in my case) gives up and decodes to PCM. This app patches the LPCM entry in the EDID of each HDMI input so the source is allowed to send the real thing. Video capabilities (4K, 120 Hz, VRR, Dolby Vision, HDR10) are not touched.
 
-It needs root, it runs as root, and it writes to an LG driver interface that isn't a public API. MIT licensed, no warranty. If that makes you nervous, read "How it works" and "What it won't do" first.
+It needs root, it runs as root, and it writes to an LG driver interface that isn't a public API. No warranty. If that makes you nervous, read "How it works" and "What it won't do" first.
 
 ## Formats
 
@@ -26,7 +26,7 @@ What you actually hear still depends on the player app sending that format and t
 - `/proc/lg/hdmi20/port*/edid_file_rw` has to exist. If it doesn't, the app says "This LG TV model does not expose /proc/lg/hdmi20 EDID controls" and does nothing.
 - `python3` on the TV. It is looked up on `PATH`, then `/usr/bin/python3`, then `/opt/bin/python3`. The payload sticks to Python 3.5 syntax.
 - An eARC sink on the TV's eARC port. Plain ARC is not enough. Sonos Arc, Arc Ultra, Beam Gen 2, or any eARC AV receiver.
-- AV Receiver Fix (optional) additionally needs a helper kernel module built for the TV's exact kernel release. This release doesn't bundle one, so that toggle shows as unavailable. Everything else works without it.
+- AV Receiver Fix (optional) additionally needs a helper kernel module built for the TV's exact kernel release. One is bundled, for `6.12.44-352` (LG OLED G4 / C4 on webOS 24). On any other kernel the toggle shows as unavailable and everything else works without it. Source and porting notes are in [`kmod/`](kmod/).
 
 ## Install
 
@@ -41,8 +41,8 @@ ares-install io.earc192k.unlock_1.0.2_all.ipk
 Then open "eARC 192 kHz Unlock" from the app list. First launch copies the payload to `/var/lib/earc-192k`, adds a boot hook and turns the unlock on. Restart playback once, or flip to another HDMI input and back, so the source re-reads the EDID.
 
 ```
-size    60530 bytes
-sha256  645c9ddde2bf1b54d91144e4504238ccdb1d02bf870a8082c8de9eeb79e74c4e
+size    63248 bytes
+sha256  7cbc61ed1e0aa23fb1889156dce6436143d88ce6a5f32b0d10763b9af177322b
 ```
 
 ### Over SSH
@@ -98,7 +98,7 @@ sh install.sh                 # install, unlock, enable on boot
 sh install.sh --status        # status, read-only
 sh install.sh --json-status   # same as JSON, read-only
 sh install.sh --fix-settings  # Sound Out / eARC / Pass Through / Bitstream
-sh install.sh --avr-fix-on    # only on kernels with a helper module
+sh install.sh --avr-fix-on    # only on kernels with a helper module (6.12.44-352)
 sh install.sh --avr-fix-off
 sh install.sh --disable       # stock EDID now, stays installed
 sh install.sh --uninstall     # stock EDID, remove everything
@@ -163,6 +163,8 @@ Nothing is written to the firmware image. Writes go to the driver's runtime EDID
 
 AV Receiver Fix is the one part that is not plain userland. It loads a kernel module, `earc_avr_flag`, built for one exact kernel release. It is off by default, only loaded while a 192 kHz PCM-carried stream is active, and unloaded when the stream stops or the toggle goes off.
 
+The module calls four functions of LG's eARC audio HAL at fixed addresses, because they are not exported symbols. Before calling anything it compares the first 16 bytes of each function against a fingerprint and refuses to load (`-EINVAL`) on any difference, so a build for the wrong firmware does nothing. It also refuses to load (`-EBUSY`) unless the eARC link is already running at the requested sample rate. On unload it puts the saved HAL state back, unless webOS has already moved the transmitter on to another stream. What it changes is the IEC 60958 channel status: the non-audio bit is set and, for 8-channel 192 kHz, the HBR frame rate is signalled.
+
 ## Troubleshooting
 
 | Symptom | Check |
@@ -173,8 +175,8 @@ AV Receiver Fix is the one part that is not plain userland. It loads a kernel mo
 | Ports say Ready, source still sends PCM | Restart playback or switch input away and back. Check the two Apple TV settings. |
 | "Homebrew Channel root service unavailable" or "Enable Root execution" | Enable Root execution in Homebrew Channel settings, reboot the TV. |
 | "This LG TV model does not expose /proc/lg/hdmi20 EDID controls" | This firmware has no interface the app can use. |
-| AV receiver plays static on TrueHD or DTS-HD | That is what AV Receiver Fix is for. It needs a helper module for your kernel, and none is bundled in this release. |
-| AV Receiver Fix says "Sonos Mode" and is greyed out | No helper module for this kernel. `--json-status` shows it under `kernelRelease`. |
+| AV receiver plays static on TrueHD or DTS-HD | That is what AV Receiver Fix is for. It needs a helper module for your kernel. Only `6.12.44-352` is bundled. |
+| AV Receiver Fix says "Sonos Mode" and is greyed out | No helper module for this kernel. `--json-status` shows it under `kernelRelease`. See [`kmod/PORTING.md`](kmod/PORTING.md) for adding one. |
 | Stopped working after a firmware update | Open the app once. The main unlock has no kernel dependency. AV Receiver Fix needs a module built for the new kernel. |
 
 For bug reports, attach the output of `sh install.sh --json-status` plus TV model and webOS version.
@@ -203,7 +205,7 @@ Output goes to `dist/`:
 - `io.earc192k.unlock.manifest.json` with the exact `ipkSize` and `sha256`
 - `icon130.png`
 
-Timestamps, owners and member order in the archives are fixed, so the same inputs produce the same SHA-256. The build aborts if `version` in `app/appinfo.json` and `VERSION` in `app/payload/earc_192k.py` differ.
+Timestamps, owners and member order in the archives are fixed, so the same inputs produce the same SHA-256 on the same Python and zlib. A different zlib can compress differently and give another hash for identical contents. The build aborts if `version` in `app/appinfo.json` and `VERSION` in `app/payload/earc_192k.py` differ.
 
 ```
 app/
@@ -212,11 +214,28 @@ app/
   icon80.png  icon130.png  splash.png
   payload/
     earc_192k.py                 everything that runs on the TV
-    earc_avr_flag_<kernel>.ko    AV Receiver Fix modules, optional, none bundled
+    earc_avr_flag_<kernel>.ko    AV Receiver Fix modules, built from kmod/
+kmod/
+  earc_avr_flag.c                module source (GPL-2.0-only)
+  targets/<kernel>.h             addresses and fingerprints per kernel build
+  build_ko.py                    builds and ABI-checks the .ko with clang
+  PORTING.md                     how to add another kernel
+  COPYING                        GPL-2.0 text
 build_ipk.py                     packager
 install.sh                       SSH installer / controller
 dist/                            built package and manifest
 ```
+
+### Kernel module
+
+Only needed if you change `kmod/` or add a kernel. Requires LLVM `clang`, `llvm-readelf` and `llvm-nm` (`brew install llvm` on macOS, `apt install clang llvm` on Debian/Ubuntu). No LG kernel tree is needed.
+
+```sh
+python3 kmod/build_ko.py
+python3 build_ipk.py
+```
+
+`build_ko.py` compiles `earc_avr_flag.c` once per header in `kmod/targets/`, writes `earc_avr_flag_<uname -r>.ko` into `app/payload/`, and checks the `struct module` size, the init/exit offsets, the vermagic string, and that the only unresolved kernel symbols are `param_set_uint` and `param_get_uint`. [`kmod/PORTING.md`](kmod/PORTING.md) describes how to collect the addresses and fingerprints for another LG kernel.
 
 ## No root?
 
@@ -226,6 +245,6 @@ TrueHD Atmos without root takes an inline HDMI 2.1 EDID emulator between source 
 
 ## License
 
-[MIT](LICENSE), (c) 2026 Open eARC Contributors.
+The app, payload and build scripts are [MIT](LICENSE), (c) 2026 Open eARC Contributors. The kernel module source in `kmod/` is GPL-2.0-only, see [`kmod/COPYING`](kmod/COPYING).
 
 Not affiliated with or endorsed by LG, Apple, Sonos, Dolby or DTS. Trademarks belong to their owners.

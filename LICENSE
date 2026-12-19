@@ -19,3 +19,10 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+---
+
+Kernel Module Note (kmod/):
+The optional Linux kernel module source in `kmod/` (`earc_avr_flag.c` and
+`kmod/targets/*.h`) is licensed under the GNU General Public License v2.0 only
+(`SPDX-License-Identifier: GPL-2.0-only`) to match the Linux kernel module ABI.
