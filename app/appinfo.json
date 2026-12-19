@@ -1,6 +1,6 @@
 {
   "id": "io.earc192k.unlock",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "vendor": "Open eARC Tools",
   "type": "web",
   "main": "index.html",

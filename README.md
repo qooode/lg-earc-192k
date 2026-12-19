@@ -32,17 +32,17 @@ What you actually hear still depends on the player app sending that format and t
 
 ### From the .ipk
 
-Grab `io.earc192k.unlock_1.0.2_all.ipk` from [Releases](../../releases) or from [`dist/`](dist/) and install it with [webOS Dev Manager](https://github.com/webosbrew/dev-manager-desktop), Homebrew Channel, or
+Grab `io.earc192k.unlock_1.0.3_all.ipk` from [Releases](../../releases) or from [`dist/`](dist/) and install it with [webOS Dev Manager](https://github.com/webosbrew/dev-manager-desktop), Homebrew Channel, or
 
 ```sh
-ares-install io.earc192k.unlock_1.0.2_all.ipk
+ares-install io.earc192k.unlock_1.0.3_all.ipk
 ```
 
-Then open "eARC 192 kHz Unlock" from the app list. First launch copies the payload to `/var/lib/earc-192k`, adds a boot hook and turns the unlock on. Restart playback once, or flip to another HDMI input and back, so the source re-reads the EDID.
+Then open "eARC 192 kHz Unlock" from the app list. First launch copies the payload to `/var/lib/earc-192k`, adds a boot hook and turns the unlock on. It then pulses hot-plug detect (HPD) on the connected inputs, which makes the source re-read the EDID as if the cable had been replugged. If the source was asleep, wake it and start playback. If it still sends PCM, press "Reconnect Apple TV HDMI" in the app or unplug the HDMI cable for 3 seconds.
 
 ```
-size    63248 bytes
-sha256  7cbc61ed1e0aa23fb1889156dce6436143d88ce6a5f32b0d10763b9af177322b
+size    64914 bytes
+sha256  c3a1881f0ef2f41434d9fb6238f01696da309a8be0f2d35e87bd3aa0f0b5fa63
 ```
 
 ### Over SSH
@@ -85,6 +85,8 @@ One screen. Magic Remote pointer works, so do arrow keys and OK.
 
 `AV Receiver Fix` defaults to off. It is for Denon, Marantz and Yamaha style receivers that play static or show "Multi Ch PCM" when they get TrueHD or DTS-HD this way. While a 192 kHz stream is passing it loads a small kernel module so the receiver treats the stream as bitstream. Leave it off for Sonos. Also switch it off before playing real uncompressed 192 kHz PCM music, because that gets flagged as bitstream too.
 
+`Reconnect Apple TV HDMI` pulses HPD on every connected input except the eARC port, so the source renegotiates and re-reads the EDID. Same effect as pulling the cable. The picture drops for a moment.
+
 `Auto-Fix LG Sound Settings` applies the four TV settings above.
 
 `Refresh Status` re-reads everything. The screen also polls every 5 seconds on its own.
@@ -98,6 +100,7 @@ sh install.sh                 # install, unlock, enable on boot
 sh install.sh --status        # status, read-only
 sh install.sh --json-status   # same as JSON, read-only
 sh install.sh --fix-settings  # Sound Out / eARC / Pass Through / Bitstream
+sh install.sh --pulse-hpd     # re-trigger the HDMI handshake on connected inputs
 sh install.sh --avr-fix-on    # only on kernels with a helper module (6.12.44-352)
 sh install.sh --avr-fix-off
 sh install.sh --disable       # stock EDID now, stays installed
@@ -109,7 +112,7 @@ After install the same flags work on `/var/lib/earc-192k/earc_192k.py` directly.
 `--status` prints something like this:
 
 ```
-LG eARC 192 kHz Unlocker v1.0.2
+LG eARC 192 kHz Unlocker v1.0.3
   Enabled: True | Watcher: True | Boot Hook: True | AVR Fix: False
   eARC Port: HDMI 2 (eARC) | LG Settings OK: True
   HDMI 1: 8ch 192 kHz UNLOCKED (format=bitstream) [3840x2160@60Hz DV]
@@ -124,13 +127,15 @@ For each input the payload reads the EDID from `/proc/lg/hdmi20/portN/edid_file_
 
 It then walks the CTA-861 extension blocks for LPCM Short Audio Descriptors. The one with the most channels is raised to 8 channels. Every LPCM descriptor gets all sample rates from 32 to 192 kHz and 16/20/24 bit. On a typical LG that is `0f 07 07` becoming `0f 7f 07`. The block checksum is recalculated, the EDID is written back, and the port is read again to confirm the write took.
 
+A source only reads the EDID when it sees a hot-plug, so after a successful write (and after a revert) the payload pulses HPD on that input if something is plugged into it. This goes through LG's `hdmi20_v4l2` video device: the payload looks through `/sys/class/video4linux`, checks with a get-only `VIDIOC_G_EXT_CTRLS` call that the node answers the HDMI HPD control, and then sends the restart-HPD command with `VIDIOC_S_EXT_CTRLS`. Both 32-bit and 64-bit webOS userlands are handled. If no such node is found nothing is pulsed and you have to replug or restart playback yourself. Upgrading from 1.0.2 or older triggers one pulse on first launch, because those versions unlocked without it.
+
 No other byte changes. Video modes, HDR, VRR and the bitstream descriptors stay as they were.
 
 The patch is only applied while all of this is true, and it is reverted when any of it stops being true:
 
 - the main switch is on
-- the TV reports an active eARC link (not ARC, not TV speakers, not Bluetooth)
-- Sound Out, eARC Support and Pass Through are set as in the tables above
+- the TV reports an active eARC link (not ARC, not TV speakers, not Bluetooth). Besides the arccontroller service the payload also accepts `EArcOnOff=On` in `/proc/lgtv-driver/audio/sndout`, because older firmware (webOS 22: C2, and C3 / G3 builds on the same platform) can report a live eARC link as plain ARC
+- Sound Out, eARC Support and Pass Through are set as in the tables above (read from the whole `sound` settings category as well as by key, since older firmware doesn't answer the keyed query for all of them)
 - the input is not the eARC port
 - HDMI Input Audio Format for that input is not PCM
 - the input already advertises compressed audio, or the eARC sink reports multichannel support
@@ -172,7 +177,7 @@ The module calls four functions of LG's eARC audio HAL at fixed addresses, becau
 | Standby: Waiting for active eARC connection | The sink is on ARC, not eARC, or it is off. eARC Support has to be On and the cable has to be in the TV's eARC port. |
 | Standby: LG Pass-Through setting needed | Press Auto-Fix LG Sound Settings. |
 | Standby: HDMI Input Audio Format is set to PCM | Same button. It sets every input to Bitstream. |
-| Ports say Ready, source still sends PCM | Restart playback or switch input away and back. Check the two Apple TV settings. |
+| Ports say Ready, source still sends PCM | Press Reconnect Apple TV HDMI, or unplug the HDMI cable for 3 seconds. Then check the two Apple TV settings. |
 | "Homebrew Channel root service unavailable" or "Enable Root execution" | Enable Root execution in Homebrew Channel settings, reboot the TV. |
 | "This LG TV model does not expose /proc/lg/hdmi20 EDID controls" | This firmware has no interface the app can use. |
 | AV receiver plays static on TrueHD or DTS-HD | That is what AV Receiver Fix is for. It needs a helper module for your kernel. Only `6.12.44-352` is bundled. |
@@ -180,6 +185,18 @@ The module calls four functions of LG's eARC audio HAL at fixed addresses, becau
 | Stopped working after a firmware update | Open the app once. The main unlock has no kernel dependency. AV Receiver Fix needs a module built for the new kernel. |
 
 For bug reports, attach the output of `sh install.sh --json-status` plus TV model and webOS version.
+
+## Changelog
+
+**1.0.3**
+
+- HDMI handshake is refreshed automatically (HPD pulse) whenever an input is unlocked or reverted, and once when upgrading from 1.0.2 or older. No more replugging the cable.
+- New "Reconnect Apple TV HDMI" button, and `--pulse-hpd` on the command line.
+- eARC detection falls back to `/proc/lgtv-driver/audio/sndout`, and sound settings are read by full category, so webOS 22 sets (C2 / C3 / G3) no longer show an active eARC link as ARC.
+
+**1.0.2**
+
+- First public release.
 
 ## Uninstall
 

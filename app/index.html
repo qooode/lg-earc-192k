@@ -139,6 +139,7 @@ html,body{width:1920px;height:1080px;background:#070b13;color:#f1f5f9;overflow:h
 
   <div class="bottom-bar">
     <div class="btn-row">
+      <button id="btnPulseHpd" class="act-btn" tabindex="0">Reconnect Apple TV HDMI</button>
       <button id="btnSettings" class="act-btn" tabindex="0">Auto-Fix LG Sound Settings</button>
       <button id="btnRefresh" class="act-btn" tabindex="0">Refresh Status</button>
     </div>
@@ -152,7 +153,7 @@ html,body{width:1920px;height:1080px;background:#070b13;color:#f1f5f9;overflow:h
   var EXEC = 'luna://org.webosbrew.hbchannel.service/exec';
   var ALLOWED = {
     '--bootstrap': 1, '--json-status': 1, '--enable': 1, '--disable': 1,
-    '--avr-fix-on': 1, '--avr-fix-off': 1, '--fix-settings': 1
+    '--avr-fix-on': 1, '--avr-fix-off': 1, '--fix-settings': 1, '--pulse-hpd': 1
   };
   var appDir = decodeURIComponent(location.pathname.replace(/\/[^\/]*$/, ''));
   var scriptPath = appDir + '/payload/earc_192k.py';
@@ -160,6 +161,7 @@ html,body{width:1920px;height:1080px;background:#070b13;color:#f1f5f9;overflow:h
   var controls = [
     document.getElementById('btnToggle'),
     document.getElementById('btnAvrFix'),
+    document.getElementById('btnPulseHpd'),
     document.getElementById('btnSettings'),
     document.getElementById('btnRefresh')
   ];
@@ -365,12 +367,16 @@ html,body{width:1920px;height:1080px;background:#070b13;color:#f1f5f9;overflow:h
 
   controls[0].onclick = function () {
     var cmd = currentEnabled ? '--disable' : '--enable';
-    setMsg(currentEnabled ? 'Turning off passthrough unlock...' : 'Unlocking TrueHD Atmos & DD+ 7.1 on all HDMI inputs...');
+    setMsg(currentEnabled ? 'Turning off passthrough unlock...' : 'Unlocking TrueHD Atmos & DD+ 7.1 and refreshing HDMI handshake...');
     runPy(cmd, true, function (st, reply) {
       if (render(st)) {
-        setMsg(st.enabled
-          ? 'Unlocked! Restart your movie once (or switch HDMI input away & back) so Apple TV picks up the change.'
-          : 'Turned off and restored stock LG TV audio settings.');
+        if (!st.enabled) {
+          setMsg('Turned off and restored stock LG TV audio settings.');
+        } else if (st.pulsedPorts && st.pulsedPorts.length) {
+          setMsg('Unlocked & refreshed ' + st.pulsedPorts.join(', ') + '! Start your TrueHD Atmos movie now.');
+        } else {
+          setMsg('Unlocked! If Apple TV was already on, click Reconnect Apple TV HDMI (or replug HDMI for 3s) once.');
+        }
       } else if (reply && reply.stderrString) {
         setMsg('Error: ' + String(reply.stderrString).trim());
       }
@@ -394,6 +400,19 @@ html,body{width:1920px;height:1080px;background:#070b13;color:#f1f5f9;overflow:h
   };
 
   controls[2].onclick = function () {
+    setMsg('Refreshing HDMI connection so Apple TV picks up unlocked TrueHD Atmos...');
+    runPy('--pulse-hpd', true, function (st) {
+      if (render(st)) {
+        if (st.pulsedPorts && st.pulsedPorts.length) {
+          setMsg('HDMI handshake refreshed on ' + st.pulsedPorts.join(', ') + '! Start your movie now.');
+        } else {
+          setMsg('Unplug the Apple TV HDMI cable for 3 seconds and plug it back in once to refresh.');
+        }
+      }
+    });
+  };
+
+  controls[3].onclick = function () {
     setMsg('Setting LG TV Sound Out to HDMI(ARC), eARC On, Pass Through, and Bitstream...');
     runPy('--fix-settings', true, function (st) {
       if (render(st)) {
@@ -402,7 +421,7 @@ html,body{width:1920px;height:1080px;background:#070b13;color:#f1f5f9;overflow:h
     });
   };
 
-  controls[3].onclick = function () {
+  controls[4].onclick = function () {
     setMsg('Checking live HDMI & soundbar connection...');
     runPy('--json-status', true, function (st) {
       if (render(st)) {

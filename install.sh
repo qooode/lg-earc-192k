@@ -39,7 +39,7 @@ find_src_dir() {
 }
 
 case "$ACTION" in
-  install|--enable|--fix-settings|--avr-fix-on|--avr-fix-off)
+  install|--enable|--fix-settings|--pulse-hpd|--avr-fix-on|--avr-fix-off)
     if [ ! -d "/proc/lg/hdmi20" ]; then
       echo "Error: /proc/lg/hdmi20 not found on this TV." >&2
       exit 1
@@ -51,8 +51,8 @@ case "$ACTION" in
     "$PY_BIN" "$DEST_DIR/earc_192k.py" --status
     if [ "$CMD" = "--enable" ]; then
       echo ""
-      echo "Tip: Restart movie playback once (or switch HDMI input away & back once)"
-      echo "     so your media player re-reads the unlocked EDID."
+      echo "HDMI handshake refreshed automatically. If your player was asleep,"
+      echo "wake it (or replug its HDMI cable once for 3s) and start playback."
     fi
     ;;
   --status|--json-status|--disable)
@@ -69,7 +69,7 @@ case "$ACTION" in
     echo "Uninstalled and restored stock HDMI EDID."
     ;;
   *)
-    echo "Usage: $0 [install|--enable|--fix-settings|--avr-fix-on|--avr-fix-off|--status|--disable|--uninstall]" >&2
+    echo "Usage: $0 [install|--enable|--pulse-hpd|--fix-settings|--avr-fix-on|--avr-fix-off|--status|--disable|--uninstall]" >&2
     exit 2
     ;;
 esac

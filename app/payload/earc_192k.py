@@ -12,11 +12,12 @@ import os
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import time
 
-VERSION = "1.0.2"
+VERSION = "1.0.3"
 APP_ID = "io.earc192k.unlock"
 STATE_DIR = "/var/lib/earc-192k"
 RUN_PRIMARY = "/run/earc-192k"
@@ -159,13 +160,35 @@ def parse_arc_port_int(val):
     return None
 
 
+def read_driver_earc_on():
+    try:
+        with open("/proc/lgtv-driver/audio/sndout", "r", errors="replace") as f:
+            txt = f.read(4096).replace(" ", "")
+        return "EArcOnOff=On" in txt
+    except OSError:
+        return False
+
+
+def is_earc_link_active(topo):
+    return topo.get("activation", "").lower() == "earc" or bool(topo.get("driverEarcOn"))
+
+
 def get_earc_topology(cfg, persist_cache=False):
     edid_info = luna_call("luna://com.webos.service.arccontroller/getARCEDIDInfo", {})
     arc_state = luna_call("luna://com.webos.service.arccontroller/getARCState", {})
-    snd = luna_call(
+    snd_cat = luna_call(
+        "luna://com.webos.service.settings/getSystemSettings",
+        {"category": "sound"},
+    ).get("settings", {})
+    snd_named = luna_call(
         "luna://com.webos.service.settings/getSystemSettings",
         {"category": "sound", "keys": ["soundOutput", "soundOutputDigital", "eArcSupport"]},
     ).get("settings", {})
+    snd = {}
+    if isinstance(snd_cat, dict):
+        snd.update(snd_cat)
+    if isinstance(snd_named, dict):
+        snd.update(snd_named)
     hdmi_fmt = (
         luna_call(
             "luna://com.webos.service.settings/getSystemSettings",
@@ -174,8 +197,6 @@ def get_earc_topology(cfg, persist_cache=False):
         .get("settings", {})
         .get("hdmiInputAudioFormat", {})
     )
-    if not isinstance(snd, dict):
-        snd = {}
     if not isinstance(hdmi_fmt, dict):
         hdmi_fmt = {}
 
@@ -194,7 +215,10 @@ def get_earc_topology(cfg, persist_cache=False):
     elif arc_port is None:
         arc_port = parse_arc_port_int(cfg.get("cachedArcPort"))
 
+    driver_earc = read_driver_earc_on()
     activation = str(arc_state.get("arcActivation", "") or "").strip()
+    if driver_earc and activation.lower() != "earc":
+        activation = "eARC"
     caps = arc_state.get("earcCapability", [])
     adv = arc_state.get("advancedEarcCapability", [])
     sink_multich = False
@@ -211,6 +235,7 @@ def get_earc_topology(cfg, persist_cache=False):
         "arcPort": arc_port,
         "topologyReady": arc_port is not None,
         "activation": activation,
+        "driverEarcOn": driver_earc,
         "snd": snd,
         "hdmiFmt": hdmi_fmt,
         "sinkMultichannel": sink_multich,
@@ -352,7 +377,127 @@ def compute_edid_unlock_patch(edid, lpcm_sads):
     return patched, edits
 
 
-def sync_ports(cfg, topo=None):
+V4L2_CID_EXT_HDMI_HPD = 0x00985909
+_CACHED_HPD_V4L2 = None
+
+
+def _v4l2_ext_ioctl(fd, is_set, which_val, port_1based, hpd_cmd):
+    import ctypes
+
+    payload = ctypes.create_string_buffer(struct.pack("<ii", int(port_1based), int(hpd_cmd)), 8)
+    payload_addr = ctypes.addressof(payload)
+    # struct v4l2_ext_control is packed (20 bytes on both 32-bit ARM and 64-bit ARM64)
+    ext_ctrl = ctypes.create_string_buffer(
+        struct.pack("<IIIQ", V4L2_CID_EXT_HDMI_HPD, 8, 0, payload_addr), 20
+    )
+    ctrl_addr = ctypes.addressof(ext_ctrl)
+    ptr_sz = ctypes.sizeof(ctypes.c_void_p)
+    nr = 72 if is_set else 71  # VIDIOC_S_EXT_CTRLS=72, VIDIOC_G_EXT_CTRLS=71
+    if ptr_sz == 8:
+        ext_ctrls = bytearray(struct.pack("<IIIiIIQ", which_val, 1, 0, 0, 0, 0, ctrl_addr))
+        ioc = (3 << 30) | (32 << 16) | (ord("V") << 8) | nr
+    else:
+        ext_ctrls = bytearray(struct.pack("<IIIiII", which_val, 1, 0, 0, 0, ctrl_addr & 0xFFFFFFFF))
+        ioc = (3 << 30) | (24 << 16) | (ord("V") << 8) | nr
+    fcntl.ioctl(fd, ioc, ext_ctrls, True)
+
+
+def discover_hdmi_v4l2_hpd():
+    """Find and read-only verify LG's hdmi20_v4l2 node supporting V4L2_CID_EXT_HDMI_HPD."""
+    global _CACHED_HPD_V4L2
+    if _CACHED_HPD_V4L2 is not None:
+        return _CACHED_HPD_V4L2
+
+    preferred = []
+    fallback = []
+    for npath in sorted(glob.glob("/sys/class/video4linux/video*/name")):
+        vname = os.path.basename(os.path.dirname(npath))
+        dev_path = "/dev/%s" % vname
+        try:
+            st = os.lstat(dev_path)
+            if not stat.S_ISCHR(st.st_mode):
+                continue
+            label = open(npath, "r", errors="ignore").read(64).strip().lower()
+        except OSError:
+            continue
+        if "earc" in label or "cec" in label:
+            continue
+        if "hdmi" in label or label in ("o20", "e60", "o22", "m23", "o24", "o26"):
+            preferred.append(dev_path)
+        else:
+            fallback.append(dev_path)
+
+    for dev_path in preferred + fallback:
+        fd = None
+        try:
+            fd = os.open(dev_path, os.O_RDWR | os.O_NONBLOCK)
+            for which_val in (0, 0x00980000):
+                try:
+                    # Strictly read-only VIDIOC_G_EXT_CTRLS probe on port 1
+                    _v4l2_ext_ioctl(fd, False, which_val, 1, 0)
+                    _CACHED_HPD_V4L2 = (dev_path, which_val)
+                    return _CACHED_HPD_V4L2
+                except Exception:
+                    continue
+        except OSError:
+            pass
+        finally:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+    _CACHED_HPD_V4L2 = ("", 0)
+    return _CACHED_HPD_V4L2
+
+
+def pulse_port_hpd(port_idx):
+    """Trigger LG's native HDMI20_Module_Set_RestartHPD(port_idx) via V4L2_CID_EXT_HDMI_HPD."""
+    dev_path, which_val = discover_hdmi_v4l2_hpd()
+    if not dev_path:
+        return False
+    fd = None
+    try:
+        fd = os.open(dev_path, os.O_RDWR | os.O_NONBLOCK)
+        _v4l2_ext_ioctl(fd, True, which_val, int(port_idx) + 1, 2)
+        return True
+    except Exception:
+        return False
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def pulse_connected_inputs(topo=None, cfg=None):
+    """Pulse HPD on connected non-eARC HDMI inputs so source devices re-read unlocked EDID."""
+    if cfg is None:
+        cfg = load_config()
+    if topo is None:
+        topo = get_earc_topology(cfg, persist_cache=False)
+    pulsed = []
+    for port_idx, rw_path in discover_ports():
+        try:
+            edid = parse_edid_text(open(rw_path, "rb").read())
+        except OSError:
+            edid = None
+        if edid is None:
+            continue
+        meta = inspect_edid_cta(edid)
+        hdmi_label = meta["physPort"] if meta["physPort"] is not None else (port_idx + 1)
+        if topo["topologyReady"] and hdmi_label == topo["arcPort"]:
+            continue
+        vid = read_port_video_status(port_idx)
+        if vid["has5v"] or vid["connected"]:
+            if pulse_port_hpd(port_idx):
+                pulsed.append("HDMI %d" % hdmi_label)
+    return pulsed
+
+
+def sync_ports(cfg, topo=None, pulse_hpd=True):
     """Apply or revert owned 192 kHz EDID edits safely under TxLock."""
     ports = discover_ports()
     if not ports:
@@ -366,7 +511,7 @@ def sync_ports(cfg, topo=None):
     earc_ready = (
         topo["topologyReady"]
         and earc_settings_valid(topo)
-        and topo["activation"].lower() == "earc"
+        and is_earc_link_active(topo)
     )
 
     for port_idx, rw_path in ports:
@@ -425,6 +570,10 @@ def sync_ports(cfg, topo=None):
                 pass
             if wrote_ok and rb_hash == patched_hash:
                 changed_labels.append("HDMI %d" % hdmi_label)
+                if pulse_hpd:
+                    vid = read_port_video_status(port_idx)
+                    if vid["has5v"] or vid["connected"]:
+                        pulse_port_hpd(port_idx)
             elif rb_hash == cur_hash:
                 del ledger[key]
                 save_ledger(ledger)
@@ -469,6 +618,10 @@ def sync_ports(cfg, topo=None):
                 del ledger[key]
                 save_ledger(ledger)
                 changed_labels.append("HDMI %d" % hdmi_label)
+                if pulse_hpd:
+                    vid = read_port_video_status(port_idx)
+                    if vid["has5v"] or vid["connected"]:
+                        pulse_port_hpd(port_idx)
 
     return changed_labels
 
@@ -738,10 +891,12 @@ def optimize_lg_settings(ports_meta, cfg):
 
 def read_port_video_status(port_idx):
     status_path = "/proc/lg/hdmi20/port%d/status" % port_idx
-    info = {"connected": False, "resolution": "", "dolbyVision": False}
+    info = {"connected": False, "has5v": False, "resolution": "", "dolbyVision": False}
     try:
         with open(status_path, "r", errors="replace") as f:
-            head = "".join(f.readline() for _ in range(22))
+            head = "".join(f.readline() for _ in range(26))
+        if re.search(r"is5Vconnected\[1\]|connected:\s*on\b|PHY\s+Lock\[1\]", head, re.I):
+            info["has5v"] = True
         m_dv = re.search(r"Dolby HDR Info\[(\d+)\]", head)
         if m_dv and int(m_dv.group(1)) > 0:
             info["dolbyVision"] = True
@@ -751,6 +906,7 @@ def read_port_video_status(port_idx):
         )
         if m_sig and int(m_sig.group(1)) > 0:
             info["connected"] = True
+            info["has5v"] = True
             info["resolution"] = "%sx%s@%sHz" % (m_sig.group(1), m_sig.group(2), m_sig.group(3))
     except OSError:
         pass
@@ -825,7 +981,7 @@ def ensure_installed(script_path, from_app=False):
     migrate_legacy_v1_state()
     if changed_code or os.path.lexists("/tmp/earc-192k-watch.pid"):
         stop_watcher()
-    return target_py
+    return target_py, changed_code
 
 
 def perform_uninstall(cfg):
@@ -905,7 +1061,7 @@ def collect_status(script_dir):
         )
 
     ports.sort(key=lambda x: x["hdmi"])
-    earc_active = topo["activation"].lower() == "earc"
+    earc_active = is_earc_link_active(topo)
     settings_ok = earc_settings_valid(topo)
     non_earc_ports = [p for p in ports if not p["isEarcPort"]]
     unlocked_count = sum(1 for p in non_earc_ports if p["unlocked192k"])
@@ -941,6 +1097,7 @@ def collect_status(script_dir):
         "earcLinkActive": earc_active,
         "lgSettingsOk": settings_ok,
         "unlockedInputCount": unlocked_count,
+        "hpdSupported": bool(discover_hdmi_v4l2_hpd()[0]),
         "standbyReason": standby_reason,
         "liveHdmiAudio": audio_live,
         "ports": ports,
@@ -1005,7 +1162,7 @@ def run_watch_daemon(script_dir):
                     last_earc_ready = (
                         topo["topologyReady"]
                         and earc_settings_valid(topo)
-                        and topo["activation"].lower() == "earc"
+                        and is_earc_link_active(topo)
                     )
                     sync_ports(cfg, topo=topo)
                 last_fps = read_edid_fingerprints()
@@ -1054,28 +1211,53 @@ def main():
         if not discover_ports():
             print(json.dumps(collect_status(script_dir)))
             return
+        pulsed = []
         with TxLock():
-            target = ensure_installed(script_path, from_app=True)
+            target, upgraded = ensure_installed(script_path, from_app=True)
             cfg = load_config()
             if cfg.get("enabled", True):
-                sync_ports(cfg)
+                topo = get_earc_topology(cfg, persist_cache=True)
+                changed = sync_ports(cfg, topo=topo)
+                # If upgraded from <=1.0.2 where EDIDs were unlocked without HPD pulse, refresh once
+                if upgraded and not changed:
+                    pulsed = pulse_connected_inputs(topo=topo, cfg=cfg)
                 start_watcher_bg(target)
-        print(json.dumps(collect_status(os.path.dirname(target))))
+        st = collect_status(os.path.dirname(target))
+        if pulsed:
+            st["pulsedPorts"] = pulsed
+        print(json.dumps(st))
         return
 
     if cmd == "--enable":
         if not discover_ports():
             print(json.dumps(collect_status(script_dir)))
             return
+        pulsed = []
         with TxLock():
-            target = ensure_installed(script_path)
+            target, _ = ensure_installed(script_path)
             cfg = load_config()
             cfg["enabled"] = True
             save_config(cfg)
-            changed = sync_ports(cfg)
+            topo = get_earc_topology(cfg, persist_cache=True)
+            changed = sync_ports(cfg, topo=topo)
+            if not changed:
+                pulsed = pulse_connected_inputs(topo=topo, cfg=cfg)
             start_watcher_bg(target)
         st = collect_status(os.path.dirname(target))
         st["changedPorts"] = changed
+        st["pulsedPorts"] = changed or pulsed
+        print(json.dumps(st))
+        return
+
+    if cmd == "--pulse-hpd":
+        with TxLock():
+            cfg = load_config()
+            topo = get_earc_topology(cfg, persist_cache=False)
+            if cfg.get("enabled", True):
+                sync_ports(cfg, topo=topo, pulse_hpd=False)
+            pulsed = pulse_connected_inputs(topo=topo, cfg=cfg)
+        st = collect_status(script_dir)
+        st["pulsedPorts"] = pulsed
         print(json.dumps(st))
         return
 
@@ -1095,7 +1277,7 @@ def main():
     if cmd in ("--avr-fix-on", "--avr-fix-off"):
         want = cmd == "--avr-fix-on"
         with TxLock():
-            target = ensure_installed(script_path)
+            target, _ = ensure_installed(script_path)
             tdir = os.path.dirname(target)
             if want and avr_ko_path(tdir) is None:
                 st = collect_status(tdir)
