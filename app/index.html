@@ -1,0 +1,430 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920,height=1080,user-scalable=no">
+<title>LG OLED eARC Passthrough Unlock</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{width:1920px;height:1080px;background:#070b13;color:#f1f5f9;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','Segoe UI',Roboto,Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased}
+.page{padding:46px 74px;height:100%;display:flex;flex-direction:column;justify-content:space-between}
+.topbar{display:flex;justify-content:space-between;align-items:center}
+.brand{display:flex;align-items:center;gap:20px}
+.logo-box{width:62px;height:62px;border-radius:18px;background:linear-gradient(135deg,#0f1b33,#063730);border:1.5px solid #10b981;display:flex;align-items:center;justify-content:center}
+.logo-box svg{width:38px;height:38px}
+.h1{font-size:36px;font-weight:750;letter-spacing:-0.6px;color:#f8fafc}
+.h2{font-size:19px;color:#8b9bb4;margin-top:4px}
+.legend{display:flex;gap:14px;align-items:center}
+.lchip{padding:9px 18px;border-radius:999px;font-size:17px;font-weight:650;border:1.5px solid #1e293b;background:#0d1422;color:#94a3b8}
+.lchip.green{background:#062922;border-color:#0d6b53;color:#34d399}
+.lchip.amber{background:#2c1f09;border-color:#b45309;color:#fbbf24}
+.lchip.red{background:#2c1018;border-color:#9f1239;color:#fda4af}
+
+.hero-row{display:flex;gap:26px}
+.hero-card{flex:1.22;background:#0c121e;border:1.5px solid #1c273b;border-radius:22px;padding:24px 30px;display:flex;flex-direction:column;justify-content:space-between}
+.hero-title{font-size:25px;font-weight:700;color:#f8fafc}
+.hero-sub{font-size:18px;color:#7e8fa9;margin-top:4px}
+.fmt-pills{display:flex;flex-wrap:wrap;gap:11px;margin-top:14px}
+.fpill{display:inline-flex;align-items:center;gap:9px;padding:8px 17px;border-radius:999px;background:#101827;border:1.5px solid #24324a;font-size:18px;font-weight:650;color:#f1f5f9}
+.fpill.muted{color:#64748b;border-color:#1a2436;background:#0b101b}
+.chk{width:21px;height:21px;border-radius:999px;background:#22c55e;color:#042412;font-size:13px;font-weight:900;display:inline-flex;align-items:center;justify-content:center}
+.minus{width:21px;height:21px;border-radius:999px;border:1.5px solid #475569;color:#64748b;font-size:14px;font-weight:700;display:inline-flex;align-items:center;justify-content:center}
+
+.toggles{margin-top:16px;display:flex;flex-direction:column;gap:12px}
+.toggle-bar{width:100%;padding:14px 20px;border-radius:15px;background:#101828;border:2px solid #243249;display:flex;justify-content:space-between;align-items:center;cursor:pointer;outline:none;text-align:left;transition:transform 0.12s,border-color 0.12s}
+.toggle-bar.focused{border-color:#38bdf8;background:#132036;transform:scale(1.01)}
+.toggle-bar.disabled{opacity:0.55}
+.tl-wrap{display:flex;flex-direction:column;gap:3px}
+.toggle-lbl{font-size:20px;font-weight:650;color:#f1f5f9}
+.toggle-hint{font-size:15.5px;color:#8b9bb4}
+.sw-pill{padding:6px 19px;border-radius:999px;font-size:17px;font-weight:800;background:#16a34a;color:#031c0d;flex-shrink:0}
+.sw-pill.off{background:#334155;color:#cbd5e1}
+
+.diag-card{flex:0.78;background:#0c121e;border:1.5px solid #1c273b;border-radius:22px;padding:24px 30px;display:flex;flex-direction:column;justify-content:space-between}
+.kv-list{margin-top:12px;display:flex;flex-direction:column;gap:11px}
+.kv{display:flex;justify-content:space-between;align-items:center;padding:11px 16px;border-radius:12px;background:#101827;border:1px solid #1b263b;font-size:18px}
+.kv-k{color:#8b9bb4}
+.kv-v{font-weight:650;color:#e2e8f0}
+.kv-v.ok{color:#34d399}
+.kv-v.warn{color:#fbbf24}
+
+.section-lbl{font-size:14.5px;font-weight:700;letter-spacing:1.2px;text-transform:uppercase;color:#64748b}
+.ports-grid{display:flex;gap:22px}
+.pcard{flex:1;background:#0c121e;border:1.5px solid #1c273b;border-radius:20px;padding:22px 24px}
+.pcard.unlocked{border-color:#0e5a47;background:linear-gradient(180deg,#0d191c 0%,#0c121e 100%)}
+.pcard.connected{border-color:#10b981;box-shadow:0 0 0 1px rgba(16,185,129,0.25)}
+.pcard.earc{border-color:#1e40af;background:linear-gradient(180deg,#0d172c 0%,#0c121e 100%)}
+.phead{display:flex;justify-content:space-between;align-items:center}
+.ptitle{font-size:24px;font-weight:750;color:#f8fafc}
+.pbadge{padding:5px 13px;border-radius:999px;font-size:15px;font-weight:700;background:#162033;color:#94a3b8;border:1px solid #263552}
+.pbadge.green{background:#06342a;border-color:#0d7a5f;color:#34d399}
+.pbadge.blue{background:#0c244a;border-color:#1d4ed8;color:#93c5fd}
+.pbody{margin-top:12px;font-size:17.5px;line-height:1.55;color:#94a3b8}
+.pbody strong{color:#e2e8f0;font-weight:650}
+
+.bottom-bar{display:flex;justify-content:space-between;align-items:center;gap:24px}
+.btn-row{display:flex;gap:18px}
+.act-btn{padding:15px 28px;border-radius:14px;background:#101828;border:2px solid #243249;color:#e2e8f0;font-size:19px;font-weight:650;cursor:pointer;outline:none;transition:transform 0.12s,border-color 0.12s}
+.act-btn.focused{border-color:#38bdf8;background:#13233b;color:#fff;transform:scale(1.02)}
+.status-msg{font-size:17.5px;color:#8b9bb4;text-align:right;flex:1}
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="topbar">
+    <div class="brand">
+      <div class="logo-box">
+        <svg viewBox="0 0 64 64"><path fill="#34d399" d="M14 24 H21 L31 15 V49 L21 40 H14 A3 3 0 0 1 11 37 V27 A3 3 0 0 1 14 24 Z"/><path d="M38 22 A13 13 0 0 1 38 42" fill="none" stroke="#34d399" stroke-width="4" stroke-linecap="round"/><path d="M45 15 A22 22 0 0 1 45 49" fill="none" stroke="#34d399" stroke-width="4" stroke-linecap="round" opacity="0.6"/></svg>
+      </div>
+      <div>
+        <div class="h1">LG OLED eARC Passthrough Unlock</div>
+        <div class="h2">Unlock lossless TrueHD Atmos &amp; DD+ 7.1 from Apple TV 4K through LG OLED to Sonos &amp; eARC Receivers</div>
+      </div>
+    </div>
+    <div class="legend">
+      <div id="topStatus" class="lchip green">Checking TV&hellip;</div>
+    </div>
+  </div>
+
+  <div class="hero-row">
+    <div class="hero-card">
+      <div>
+        <div class="hero-title">Passthrough Formats Unlocked on LG eARC</div>
+        <div class="hero-sub">Works across all HDMI inputs automatically &mdash; move your Apple TV to any HDMI port anytime</div>
+        <div class="fmt-pills">
+          <div id="pillTruehd" class="fpill"><span>TrueHD Atmos</span><span class="chk">&check;</span></div>
+          <div id="pillDtshd" class="fpill muted"><span>DTS-HD / DTS:X</span><span class="minus">&minus;</span></div>
+          <div id="pillDts" class="fpill"><span>DTS 5.1</span><span class="chk">&check;</span></div>
+          <div id="pillDdp" class="fpill"><span>Dolby Digital Plus 7.1</span><span class="chk">&check;</span></div>
+          <div id="pillDd" class="fpill"><span>Dolby Digital 5.1</span><span class="chk">&check;</span></div>
+          <div class="fpill"><span>Dolby Vision 4K</span><span class="chk">&check;</span></div>
+        </div>
+      </div>
+
+      <div class="toggles">
+        <button id="btnToggle" class="toggle-bar" tabindex="0">
+          <span class="tl-wrap">
+            <span class="toggle-lbl">TrueHD Atmos &amp; DD+ 7.1 Passthrough</span>
+            <span class="toggle-hint">Recommended On for Sonos &amp; all eARC soundbars (auto-starts on TV boot)</span>
+          </span>
+          <span id="swMain" class="sw-pill">On</span>
+        </button>
+
+        <button id="btnAvrFix" class="toggle-bar" tabindex="0">
+          <span class="tl-wrap">
+            <span class="toggle-lbl">AV Receiver Fix (Stop Static on Denon / Marantz / Yamaha)</span>
+            <span id="avrHint" class="toggle-hint">Leave Off for Sonos &mdash; turn On only if your AV Receiver plays static on TrueHD or DTS-HD</span>
+          </span>
+          <span id="swAvr" class="sw-pill off">Off</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="diag-card">
+      <div>
+        <div class="hero-title">TV &amp; Soundbar Connection Check</div>
+        <div class="hero-sub">Automatic live check of your LG TV audio settings &amp; eARC link</div>
+      </div>
+      <div class="kv-list">
+        <div class="kv"><span class="kv-k">Soundbar / Receiver Port</span><span id="kvArc" class="kv-v">&mdash;</span></div>
+        <div class="kv"><span class="kv-k">LG TV Sound Settings</span><span id="kvSnd" class="kv-v">&mdash;</span></div>
+        <div class="kv"><span class="kv-k">Current Audio Signal</span><span id="kvAud" class="kv-v">Idle</span></div>
+        <div class="kv"><span class="kv-k">Auto-Start After TV Reboot</span><span id="kvWatch" class="kv-v">&mdash;</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="section-lbl">HDMI Ports &mdash; Plug Apple TV Into Any Unlocked Input</div>
+  <div id="portsGrid" class="ports-grid"></div>
+
+  <div class="bottom-bar">
+    <div class="btn-row">
+      <button id="btnSettings" class="act-btn" tabindex="0">Auto-Fix LG Sound Settings</button>
+      <button id="btnRefresh" class="act-btn" tabindex="0">Refresh Status</button>
+    </div>
+    <div id="msg" class="status-msg">Use your LG Magic Remote pointer or arrow keys + OK.</div>
+  </div>
+</div>
+
+<script>
+/* Strict ES5 without backticks for universal webOS compatibility */
+(function () {
+  var EXEC = 'luna://org.webosbrew.hbchannel.service/exec';
+  var ALLOWED = {
+    '--bootstrap': 1, '--json-status': 1, '--enable': 1, '--disable': 1,
+    '--avr-fix-on': 1, '--avr-fix-off': 1, '--fix-settings': 1
+  };
+  var appDir = decodeURIComponent(location.pathname.replace(/\/[^\/]*$/, ''));
+  var scriptPath = appDir + '/payload/earc_192k.py';
+
+  var controls = [
+    document.getElementById('btnToggle'),
+    document.getElementById('btnAvrFix'),
+    document.getElementById('btnSettings'),
+    document.getElementById('btnRefresh')
+  ];
+  var focusIdx = 0;
+  var currentEnabled = true;
+  var currentAvrFix = false;
+  var avrSupported = false;
+  var activeBridge = null;
+  var activeTimer = null;
+  var pendingAction = null;
+
+  function escHtml(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function sq(s) {
+    return "'" + String(s).replace(/'/g, "'\\''") + "'";
+  }
+
+  function applyFocusClasses() {
+    for (var i = 0; i < controls.length; i++) {
+      controls[i].className = controls[i].className.replace(/\s*focused/g, '');
+    }
+    controls[focusIdx].className += ' focused';
+  }
+
+  function setFocus(idx) {
+    focusIdx = (idx + controls.length) % controls.length;
+    applyFocusClasses();
+    try { controls[focusIdx].focus(); } catch (e) {}
+  }
+
+  for (var ci = 0; ci < controls.length; ci++) {
+    (function (idx) {
+      controls[idx].addEventListener('mouseenter', function () {
+        focusIdx = idx;
+        applyFocusClasses();
+      });
+    })(ci);
+  }
+
+  function setMsg(t) {
+    document.getElementById('msg').textContent = t;
+  }
+
+  function runPy(arg, isUserAction, cb) {
+    if (!ALLOWED[arg]) return;
+    if (activeBridge) {
+      if (isUserAction) {
+        pendingAction = { arg: arg, cb: cb };
+      }
+      return;
+    }
+    var bridge = null;
+    try { bridge = new PalmServiceBridge(); } catch (e) { bridge = null; }
+    if (!bridge) {
+      setMsg('Homebrew Channel root service unavailable on this TV.');
+      return;
+    }
+    activeBridge = bridge;
+    activeTimer = setTimeout(function () {
+      try { bridge.cancel(); } catch (e) {}
+      activeBridge = null;
+      activeTimer = null;
+      setMsg('TV command timed out. Press Refresh Status to retry.');
+    }, 10000);
+
+    bridge.onservicecallback = function (raw) {
+      if (activeTimer) { clearTimeout(activeTimer); activeTimer = null; }
+      activeBridge = null;
+      var reply = {};
+      try { reply = JSON.parse(raw); } catch (e) { reply = {}; }
+      if (reply.returnValue === false) {
+        var errTxt = reply.errorText || reply.stderrString || 'Enable Root execution in Homebrew Channel -> Settings.';
+        setMsg('Error: ' + String(errTxt).trim());
+      } else {
+        var lines = String(reply.stdoutString || '').replace(/\s+$/, '').split('\n');
+        var data = null;
+        try { data = JSON.parse(lines[lines.length - 1]); } catch (e) { data = null; }
+        if (cb) cb(data, reply);
+      }
+      if (pendingAction) {
+        var next = pendingAction;
+        pendingAction = null;
+        runPy(next.arg, true, next.cb);
+      }
+    };
+    var cmd = 'PY=$(command -v python3 2>/dev/null || true); '
+      + '[ -x "$PY" ] || PY=/usr/bin/python3; '
+      + '[ -x "$PY" ] || PY=/opt/bin/python3; '
+      + '"$PY" ' + sq(scriptPath) + ' ' + arg;
+    bridge.call(EXEC, JSON.stringify({ command: cmd }));
+  }
+
+  function setPillState(elId, label, on) {
+    var el = document.getElementById(elId);
+    el.className = on ? 'fpill' : 'fpill muted';
+    el.innerHTML = '<span>' + escHtml(label) + '</span>'
+      + (on ? '<span class="chk">&check;</span>' : '<span class="minus">&minus;</span>');
+  }
+
+  function render(st) {
+    if (!st || !st.ok) {
+      setMsg((st && st.error) ? st.error : 'Unable to read HDMI status from this TV.');
+      return false;
+    }
+    currentEnabled = !!st.enabled;
+    currentAvrFix = !!st.avrFixEnabled;
+    avrSupported = !!st.avrFixSupported;
+
+    var readyNow = st.enabled && st.earcLinkActive && st.lgSettingsOk && (Number(st.unlockedInputCount || 0) > 0);
+    var topStatus = document.getElementById('topStatus');
+    if (!st.enabled) {
+      topStatus.textContent = 'Off (Stock TV Behavior)';
+      topStatus.className = 'lchip red';
+    } else if (readyNow) {
+      topStatus.textContent = '\u2713 Active & Ready';
+      topStatus.className = 'lchip green';
+    } else {
+      topStatus.textContent = 'Standby: ' + (st.standbyReason || 'Check eARC');
+      topStatus.className = 'lchip amber';
+    }
+
+    var swMain = document.getElementById('swMain');
+    swMain.textContent = st.enabled ? 'On' : 'Off';
+    swMain.className = st.enabled ? 'sw-pill' : 'sw-pill off';
+
+    var swAvr = document.getElementById('swAvr');
+    var btnAvr = document.getElementById('btnAvrFix');
+    var avrHint = document.getElementById('avrHint');
+    if (!avrSupported) {
+      swAvr.textContent = 'Sonos Mode';
+      swAvr.className = 'sw-pill off';
+      btnAvr.className = btnAvr.className.replace(/\s*disabled/g, '') + ' disabled';
+      avrHint.textContent = 'Not needed for Sonos (AV Receiver static fix not required on this setup)';
+    } else {
+      swAvr.textContent = currentAvrFix ? 'On' : 'Off';
+      swAvr.className = currentAvrFix ? 'sw-pill' : 'sw-pill off';
+      btnAvr.className = btnAvr.className.replace(/\s*disabled/g, '');
+      avrHint.textContent = currentAvrFix
+        ? 'Active: stops static on Denon / Marantz / Yamaha AV Receivers (turn Off if using Sonos)'
+        : 'Leave Off for Sonos \u2014 turn On only if your AV Receiver plays static on TrueHD or DTS-HD';
+    }
+
+    setPillState('pillTruehd', 'TrueHD Atmos', readyNow);
+    setPillState('pillDdp', 'Dolby Digital Plus 7.1', readyNow);
+    setPillState('pillDtshd', 'DTS-HD / DTS:X', readyNow && currentAvrFix);
+    setPillState('pillDts', 'DTS 5.1', st.earcLinkActive && st.lgSettingsOk);
+    setPillState('pillDd', 'Dolby Digital 5.1', st.earcLinkActive && st.lgSettingsOk);
+
+    var kvArc = document.getElementById('kvArc');
+    var portStr = st.arcHDMIPort ? ('HDMI ' + st.arcHDMIPort) : 'Detecting';
+    kvArc.textContent = portStr + ' \u00b7 ' + (st.earcLinkActive ? 'eARC Connected' : String(st.arcActivation || 'Not Connected'));
+    kvArc.className = 'kv-v ' + (st.earcLinkActive ? 'ok' : 'warn');
+
+    var kvSnd = document.getElementById('kvSnd');
+    kvSnd.textContent = st.lgSettingsOk ? '\u2713 Pass-Through + eARC On' : 'Click Auto-Fix Below';
+    kvSnd.className = 'kv-v ' + (st.lgSettingsOk ? 'ok' : 'warn');
+
+    var la = st.liveHdmiAudio || {};
+    var kvAud = document.getElementById('kvAud');
+    kvAud.textContent = la.sampleRate ? ((la.sampleRate >= 192000 ? 'High-Rate ' : '') + (la.sampleRate / 1000) + ' kHz Active') : 'Idle';
+    kvAud.className = 'kv-v ' + (la.sampleRate >= 192000 ? 'ok' : '');
+
+    var kvWatch = document.getElementById('kvWatch');
+    kvWatch.textContent = (st.enabled && st.bootHookInstalled) ? '\u2713 Enabled on Boot' : (st.enabled ? 'Active' : 'Off');
+    kvWatch.className = 'kv-v ' + (st.enabled ? 'ok' : '');
+
+    var html = '';
+    for (var i = 0; i < st.ports.length; i++) {
+      var p = st.ports[i];
+      var cls = 'pcard';
+      if (p.isEarcPort) cls += ' earc';
+      else if (p.unlocked192k) cls += (p.connected ? ' unlocked connected' : ' unlocked');
+
+      var bCls = p.isEarcPort ? 'pbadge blue' : (p.unlocked192k ? 'pbadge green' : 'pbadge');
+      var bTxt = p.isEarcPort ? 'Soundbar eARC' : (p.unlocked192k ? '\u2713 Ready' : (st.enabled ? 'Standby' : 'Stock'));
+
+      var l1 = p.isEarcPort
+        ? '<strong>Soundbar / Receiver Port</strong>'
+        : (p.unlocked192k ? '<strong>TrueHD &amp; DD+ 7.1 Unlocked</strong>' : 'Standard TV Audio');
+      var l2 = p.connected
+        ? ('<strong>Connected: ' + escHtml(p.resolution) + (p.dolbyVision ? ' \u00b7 Dolby Vision' : '') + '</strong>')
+        : (p.isEarcPort
+            ? (st.earcLinkActive ? 'eARC Audio Link Active' : 'Waiting for eARC Soundbar')
+            : 'Available &mdash; Plug Apple TV Here Anytime');
+      var l3 = 'HDMI Audio Mode: <strong>' + escHtml(p.inputFormat || 'bitstream') + '</strong>';
+
+      html += '<div class="' + cls + '">'
+        + '<div class="phead"><span class="ptitle">HDMI ' + escHtml(p.hdmi) + '</span><span class="' + bCls + '">' + bTxt + '</span></div>'
+        + '<div class="pbody">' + l1 + '<br>' + l2 + '<br>' + l3 + '</div>'
+        + '</div>';
+    }
+    document.getElementById('portsGrid').innerHTML = html;
+    applyFocusClasses();
+    return true;
+  }
+
+  controls[0].onclick = function () {
+    var cmd = currentEnabled ? '--disable' : '--enable';
+    setMsg(currentEnabled ? 'Turning off passthrough unlock...' : 'Unlocking TrueHD Atmos & DD+ 7.1 on all HDMI inputs...');
+    runPy(cmd, true, function (st, reply) {
+      if (render(st)) {
+        setMsg(st.enabled
+          ? 'Unlocked! Restart your movie once (or switch HDMI input away & back) so Apple TV picks up the change.'
+          : 'Turned off and restored stock LG TV audio settings.');
+      } else if (reply && reply.stderrString) {
+        setMsg('Error: ' + String(reply.stderrString).trim());
+      }
+    });
+  };
+
+  controls[1].onclick = function () {
+    if (!avrSupported) {
+      setMsg('Not needed for Sonos! Sonos already plays TrueHD Atmos & DD+ 7.1 with the main switch On.');
+      return;
+    }
+    var cmd = currentAvrFix ? '--avr-fix-off' : '--avr-fix-on';
+    setMsg(currentAvrFix ? 'Turning off AV Receiver Fix...' : 'Turning on AV Receiver Fix for Denon / Marantz / Yamaha...');
+    runPy(cmd, true, function (st) {
+      if (render(st)) {
+        setMsg(st.avrFixEnabled
+          ? 'AV Receiver Fix On: stops static on Denon / Marantz / Yamaha receivers.'
+          : 'AV Receiver Fix Off (recommended for Sonos).');
+      }
+    });
+  };
+
+  controls[2].onclick = function () {
+    setMsg('Setting LG TV Sound Out to HDMI(ARC), eARC On, Pass Through, and Bitstream...');
+    runPy('--fix-settings', true, function (st) {
+      if (render(st)) {
+        setMsg('LG TV sound settings configured for eARC passthrough.');
+      }
+    });
+  };
+
+  controls[3].onclick = function () {
+    setMsg('Checking live HDMI & soundbar connection...');
+    runPy('--json-status', true, function (st) {
+      if (render(st)) {
+        setMsg('Status updated.');
+      }
+    });
+  };
+
+  document.addEventListener('keydown', function (e) {
+    var k = e.keyCode;
+    if (k === 37 || k === 38) { setFocus(focusIdx - 1); e.preventDefault(); }
+    else if (k === 39 || k === 40) { setFocus(focusIdx + 1); e.preventDefault(); }
+    else if (k === 13) { controls[focusIdx].click(); e.preventDefault(); }
+    else if (k === 461 || k === 27) { try { window.close(); } catch (err) {} }
+  });
+
+  setFocus(0);
+  runPy('--bootstrap', false, render);
+  setInterval(function () {
+    if (!activeBridge) runPy('--json-status', false, render);
+  }, 5000);
+})();
+</script>
+</body>
+</html>
