@@ -13,11 +13,14 @@
  *   for 8-channel 192 kHz HBR streams, the 768 kHz HBR frame rate nibble (0x9).
  *
  * Safety:
- *   1. Verifies 16-byte instruction fingerprints of all four LG eARC HAL functions before
- *      calling anything; aborts with -EINVAL (-22) if kernel text differs by 1 byte.
+ *   1. Verifies 48-byte instruction fingerprints of all four LG eARC HAL functions
+ *      (including .bss page-relative add/ldr/str offsets) before calling anything;
+ *      aborts with -EINVAL (-22) if kernel text differs by 1 byte.
  *   2. Refuses to load (-EBUSY / -16) unless the active eARC link is already running at
  *      the requested sample rate.
- *   3. Saves original HAL state and restores it cleanly on rmmod unless webOS has already
+ *   3. Exposes read-only sysfs parameters (hw_nonpcm, hw_rate) so userland can detect
+ *      mid-session LG HAL resets in < 0.05 ms without extra kernel symbol imports.
+ *   4. Saves original HAL state and restores it cleanly on rmmod unless webOS has already
  *      switched the eARC transmitter to another stream.
  */
 
@@ -47,9 +50,14 @@ static u32 orig_ch;
 static u32 orig_acmod;
 static u32 orig_mute;
 
+#ifndef TARGET_PROLOG_LEN
+#define TARGET_PROLOG_LEN 48
+#endif
+_Static_assert(TARGET_PROLOG_LEN == 48, "48-byte prolog fingerprint required");
+
 static const struct {
     u64 addr;
-    u8 bytes[16];
+    u8 bytes[TARGET_PROLOG_LEN];
 } prolog_checks[] = {
     TARGET_PROLOG_CHECKS
 };
@@ -60,7 +68,7 @@ int init_module(void)
 
     for (unsigned int c = 0; c < sizeof(prolog_checks) / sizeof(prolog_checks[0]); c++) {
         const volatile u8 *p = (const volatile u8 *)prolog_checks[c].addr;
-        for (unsigned int i = 0; i < 16; i++) {
+        for (unsigned int i = 0; i < TARGET_PROLOG_LEN; i++) {
             if (p[i] != prolog_checks[c].bytes[i]) {
                 pr("\0013earc_avr_flag: fingerprint mismatch idx=%u byte=%u\n", c, i);
                 return -22; /* -EINVAL */
@@ -137,12 +145,22 @@ struct target_module __this_module
     .finish = cleanup_module,
 };
 
-static const struct {
+static int param_set_readonly(const char *val, const void *kp)
+{
+    (void)val;
+    (void)kp;
+    return -22; /* -EINVAL: reject load-time insmod hw_nonpcm=... / hw_rate=... */
+}
+
+struct target_param_ops {
     unsigned int flags;
     int (*set)(const char *, const void *);
     int (*get)(char *, const void *);
     void (*free)(void *);
-} uint_ops = { 0, param_set_uint, param_get_uint, (void *)0 };
+};
+
+static const struct target_param_ops uint_ops = { 0, param_set_uint, param_get_uint, (void *)0 };
+static const struct target_param_ops uint_ro_ops = { 0, param_set_readonly, param_get_uint, (void *)0 };
 
 struct target_param {
     const char *name;
@@ -157,8 +175,10 @@ _Static_assert(sizeof(struct target_param) == 40, "kernel_param size mismatch");
 
 static const struct target_param params[]
     __attribute__((section("__param"), aligned(8), used)) = {
-    { "channels", &__this_module, &uint_ops, 0400, -1, 0, &channels },
-    { "rate",     &__this_module, &uint_ops, 0400, -1, 0, &rate },
+    { "channels",  &__this_module, &uint_ops,    0400, -1, 0, &channels },
+    { "rate",      &__this_module, &uint_ops,    0400, -1, 0, &rate },
+    { "hw_nonpcm", &__this_module, &uint_ro_ops, 0400, -1, 0, (void *)VA_HAL_NONPCM },
+    { "hw_rate",   &__this_module, &uint_ro_ops, 0400, -1, 0, (void *)VA_HAL_RATE },
 };
 
 static const char mod_desc[] __attribute__((section(".modinfo"), used)) =

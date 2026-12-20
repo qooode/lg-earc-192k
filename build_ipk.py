@@ -92,9 +92,9 @@ def main():
     app_id = appinfo["id"]
     ver = appinfo["version"]
 
-    # Enforce version sync between appinfo.json and earc_192k.py
-    py_txt = open(os.path.join(APP_DIR, "payload", "earc_192k.py"), "r").read()
-    assert ('VERSION = "%s"' % ver) in py_txt, "Version mismatch between appinfo.json and earc_192k.py"
+    # Enforce version sync between appinfo.json and earc_192k.js
+    js_txt = open(os.path.join(APP_DIR, "payload", "earc_192k.js"), "r").read()
+    assert ('var VERSION = "%s";' % ver) in js_txt, "Version mismatch between appinfo.json and earc_192k.js"
 
     for name, sz in (("icon80.png", 80), ("icon130.png", 130)):
         p = os.path.join(APP_DIR, name)
@@ -114,7 +114,7 @@ def main():
         ("index.html", 0o644),
         ("icon80.png", 0o644),
         ("icon130.png", 0o644),
-        ("payload/earc_192k.py", 0o755),
+        ("payload/earc_192k.js", 0o755),
     ]
     if os.path.exists(os.path.join(APP_DIR, "splash.png")):
         pkg_files.insert(4, ("splash.png", 0o644))
@@ -144,7 +144,12 @@ def main():
 
     prerm_txt = (
         b"#!/bin/sh\n"
-        b"if [ -f /var/lib/earc-192k/earc_192k.py ]; then\n"
+        b"if [ -f /var/lib/earc-192k/earc_192k.js ]; then\n"
+        b"  NODE=$(command -v node 2>/dev/null || true)\n"
+        b'  [ -x "$NODE" ] || NODE=/usr/bin/node\n'
+        b'  [ -x "$NODE" ] || NODE=/opt/bin/node\n'
+        b'  [ -x "$NODE" ] && "$NODE" /var/lib/earc-192k/earc_192k.js --uninstall >/dev/null 2>&1 || true\n'
+        b"elif [ -f /var/lib/earc-192k/earc_192k.py ]; then\n"
         b"  PY=$(command -v python3 2>/dev/null || true)\n"
         b'  [ -x "$PY" ] || PY=/usr/bin/python3\n'
         b'  [ -x "$PY" ] || PY=/opt/bin/python3\n'
