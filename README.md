@@ -26,25 +26,26 @@ What you actually hear still depends on the player app sending that format and t
 
 - LG webOS TV, rooted, with [Homebrew Channel](https://github.com/webosbrew/webos-homebrew-channel) installed and Root execution enabled in its settings.
 - The HDMI driver has to expose `port*/edid_file_rw` under one of `/proc/lg/hdmi20`, `/proc/lg/hdmi21`, `/proc/lgtv-driver/hdmi20`, `/proc/lgtv-driver/hdmi21` or `/proc/lgtv-driver/hdmi`. If none does, the app says "This LG TV model does not expose /proc HDMI EDID controls" and does nothing.
-- `node` on the TV, which stock webOS ships. It is looked up on `PATH`, then `/usr/bin/node`, then `/opt/bin/node`. The payload is plain ES5 with no packages, written to run on the Node.js of webOS 4.5 through 26 (C9 through G5). Python is no longer required. If the TV has it (webOS 22 and later do), it is used for the automatic HDMI handshake refresh; without it you replug the cable once.
+- `node` on the TV, which stock webOS ships. It is looked up on `PATH`, then `/usr/bin/node`, then `/opt/bin/node`. The payload is plain ES5 with no packages. Python is not required. If the TV has it (webOS 22 and later do), it is used for the automatic HDMI handshake refresh; without it you replug the cable once.
+- A 2020 or later set: webOS 5 through 26, CX through G5. The 2019 models (C9, E9, W9, webOS 4.5) route HDMI 2.1 and eARC through an external bridge chip and have no `edid_file_rw`, so the app reports them as unsupported.
 - An eARC sink on the TV's eARC port. Plain ARC is not enough. Sonos Arc, Arc Ultra, Beam Gen 2, or any eARC AV receiver.
-- AV Receiver Fix (optional) additionally needs a helper kernel module built for the TV's exact kernel release. One is bundled, for `6.12.44-352` (LG OLED G4 / C4 on webOS 24). On any other kernel the toggle shows as unavailable and everything else works without it. Source and porting notes are in [`kmod/`](kmod/).
+- AV Receiver Fix (optional) additionally needs a helper kernel module built for the TV's exact kernel release. Three are bundled: `6.12.44-352` (C4 / G4, webOS 25/26), `5.4.268-329.ptl4tv.5` (C3 / G3, webOS 25) and `4.4.84-229.kcl4tv.6` (C1, webOS 6.5.3). On any other kernel the toggle shows as unavailable and everything else works without it. Source and porting notes are in [`kmod/`](kmod/).
 
 ## Install
 
 ### From the .ipk
 
-Grab `io.earc192k.unlock_1.0.5_all.ipk` from [Releases](../../releases) or from [`dist/`](dist/) and install it with [webOS Dev Manager](https://github.com/webosbrew/dev-manager-desktop), Homebrew Channel, or
+Grab `io.earc192k.unlock_1.0.8_all.ipk` from [Releases](../../releases) or from [`dist/`](dist/) and install it with [webOS Dev Manager](https://github.com/webosbrew/dev-manager-desktop), Homebrew Channel, or
 
 ```sh
-ares-install io.earc192k.unlock_1.0.5_all.ipk
+ares-install io.earc192k.unlock_1.0.8_all.ipk
 ```
 
-Then open "eARC 192 kHz Unlock" from the app list. First launch copies the payload to `/var/lib/earc-192k`, adds a boot hook and turns the unlock on. On TVs with Python it then pulses hot-plug detect (HPD) on the connected inputs, which makes the source re-read the EDID as if the cable had been replugged. If the source was asleep, wake it and start playback. On older sets without Python (webOS 4.5 to 6: C9, CX, C1) the app tells you to unplug the source's HDMI cable for 3 seconds once. Same if it still sends PCM: press "Reconnect Apple TV HDMI" or replug.
+Then open "eARC 192 kHz Unlock" from the app list. First launch copies the payload to `/var/lib/earc-192k`, adds a boot hook and turns the unlock on. On TVs with Python it then pulses hot-plug detect (HPD) on the connected inputs, which makes the source re-read the EDID as if the cable had been replugged. If the source was asleep, wake it and start playback. On older sets without Python (webOS 5 and 6: CX, C1) the app tells you to unplug the source's HDMI cable for 3 seconds once. Same if it still sends PCM: press "Reconnect Apple TV HDMI" or replug.
 
 ```
-size    73340 bytes
-sha256  7ccd167219c7dd28f869cb4e9956d26f882ed978847eaae08efb2eb12aece6d0
+size    83604 bytes
+sha256  1f630b1b885ba8e94feb25aebb409b1923c4e5ef091f61929d631e3a7fe14ce7
 ```
 
 ### Over SSH
@@ -85,7 +86,7 @@ One screen. Magic Remote pointer works, so do arrow keys and OK.
 
 `TrueHD Atmos & DD+ 7.1 Passthrough` is the main switch and defaults to on. Leave it on for Sonos and any other eARC bar. Switching it off puts the stock EDID back straight away.
 
-`AV Receiver Fix` defaults to off. It is for Denon, Marantz and Yamaha style receivers that play static or show "Multi Ch PCM" when they get TrueHD or DTS-HD this way. While a 192 kHz stream is passing it loads a small kernel module so the receiver treats the stream as bitstream. Leave it off for Sonos. Also switch it off before playing real uncompressed 192 kHz PCM music, because that gets flagged as bitstream too.
+`AV Receiver Fix` defaults to off. It is for Denon, Marantz, Yamaha and Sony style receivers (including wireless eARC systems like the Bravia Theatre Quad) that play static or show "Multi Ch PCM" when they get TrueHD or DTS-HD this way. While a 192 kHz stream is passing it loads a small kernel module so the receiver treats the stream as bitstream. It works together with the main switch or on its own, for receivers that already advertise 8-channel 192 kHz LPCM. The switch shows `Armed (On)` while waiting for a stream, `Active Now` while the flag is being applied, and `Load Failed` with the reason if the module would not load. Leave it off for Sonos. Also switch it off before playing real uncompressed 192 kHz PCM music, because that gets flagged as bitstream too.
 
 `Reconnect Apple TV HDMI` pulses HPD on every connected input except the eARC port, so the source renegotiates and re-reads the EDID. Same effect as pulling the cable. The picture drops for a moment. On TVs without Python it can't do this and asks you to replug instead.
 
@@ -103,7 +104,7 @@ sh install.sh --status        # status, read-only
 sh install.sh --json-status   # same as JSON, read-only
 sh install.sh --fix-settings  # Sound Out / eARC / Pass Through / Bitstream
 sh install.sh --pulse-hpd     # re-trigger the HDMI handshake on connected inputs
-sh install.sh --avr-fix-on    # only on kernels with a helper module (6.12.44-352)
+sh install.sh --avr-fix-on    # only on kernels with a bundled helper module
 sh install.sh --avr-fix-off
 sh install.sh --export-kernel-info  # kernel profile for porting the AVR module
 sh install.sh --disable       # stock EDID now, stays installed
@@ -115,7 +116,7 @@ After install the same flags work on `/var/lib/earc-192k/earc_192k.js` directly 
 `--status` prints something like this:
 
 ```
-LG eARC 192 kHz Unlocker v1.0.5
+LG eARC 192 kHz Unlocker v1.0.8
   Enabled: True | Watcher: True | Boot Hook: True | AVR Fix: False
   eARC Port: HDMI 2 (eARC) | LG Settings OK: True
   HDMI 1: 8ch 192 kHz UNLOCKED (format=bitstream) [3840x2160@60Hz DV]
@@ -171,7 +172,9 @@ Nothing is written to the firmware image. Writes go to the driver's runtime EDID
 
 AV Receiver Fix is the one part that is not plain userland. It loads a kernel module, `earc_avr_flag`, built for one exact kernel release. It is off by default, only loaded while a 192 kHz PCM-carried stream is active, and unloaded when the stream stops or the toggle goes off.
 
-The module calls four functions of LG's eARC audio HAL at fixed addresses, because they are not exported symbols. Before calling anything it compares the first 48 bytes of each function (12 instructions, which covers the frame setup and the data offsets the function uses) against a fingerprint and refuses to load (`-EINVAL`) on any difference, so a build for the wrong firmware does nothing. It also refuses to load (`-EBUSY`) unless the eARC link is already running at the requested sample rate. On unload it puts the saved HAL state back, unless webOS has already moved the transmitter on to another stream. What it changes is the IEC 60958 channel status: the non-audio bit is set and, for 8-channel 192 kHz, the HBR frame rate is signalled. The module also exposes two read-only values, `hw_nonpcm` and `hw_rate`, under `/sys/module/earc_avr_flag/parameters/`. The watcher reads them to notice when LG's audio service resets the flag mid-session (pause, seek) and re-applies it.
+The module calls four functions of LG's eARC audio HAL at fixed addresses, because they are not exported symbols. Before calling anything it compares the first 48 bytes of each function (12 instructions, which covers the frame setup and the data offsets the function uses) against a fingerprint and refuses to load (`-EINVAL`) on any difference, so a build for the wrong firmware does nothing. It also refuses to load (`-EBUSY`) unless the eARC link is already running at the requested sample rate, or, where the target knows the flag, if the eARC transmitter is off or suspended. On unload it puts the saved HAL state back, unless webOS has already moved the transmitter on to another stream. What it changes is the IEC 60958 channel status: the non-audio bit is set and, for 8-channel 192 kHz, the HBR frame rate is signalled. The module also exposes two read-only values, `hw_nonpcm` and `hw_rate`, under `/sys/module/earc_avr_flag/parameters/`. They can't be read until the fingerprint check has passed. The watcher reads them to notice when LG's audio service resets the flag mid-session (pause, seek) and re-applies it.
+
+The C1 module (`4.4.84`) has to do more than the other two. That SoC has no single HAL call for the flag, so besides the HAL functions it sends commands to LG's audio decoder and writes one flag word in kernel memory directly. The same fingerprint gate applies, but there is more that can go wrong on a firmware it wasn't built for.
 
 ## Troubleshooting
 
@@ -184,7 +187,8 @@ The module calls four functions of LG's eARC audio HAL at fixed addresses, becau
 | "node runtime not found on this TV" | No `node` on `PATH`, in `/usr/bin` or in `/opt/bin`. |
 | "Homebrew Channel root service unavailable" or "Enable Root execution" | Enable Root execution in Homebrew Channel settings, reboot the TV. |
 | "This LG TV model does not expose /proc HDMI EDID controls" | This firmware has no interface the app can use. |
-| AV receiver plays static on TrueHD or DTS-HD | That is what AV Receiver Fix is for. It needs a helper module for your kernel. Only `6.12.44-352` is bundled. |
+| AV receiver plays static on TrueHD or DTS-HD | That is what AV Receiver Fix is for. It needs a helper module for your kernel. Bundled for `6.12.44-352`, `5.4.268-329.ptl4tv.5` and `4.4.84-229.kcl4tv.6`. |
+| AV Receiver Fix says "Load Failed" | The module matched the kernel name but refused to load. The reason is shown under the switch and in `--json-status` as `avrFixError`. A fingerprint mismatch means the firmware differs from the one the module was built for. |
 | AV Receiver Fix says "Kernel N/A" and is greyed out | No helper module for this kernel. `--json-status` shows it under `kernelRelease`. `sh install.sh --export-kernel-info` collects what is needed to port one, see [`kmod/PORTING.md`](kmod/PORTING.md). |
 | Stopped working after a firmware update | Open the app once. The main unlock has no kernel dependency. AV Receiver Fix needs a module built for the new kernel. |
 
@@ -192,9 +196,20 @@ For bug reports, attach the output of `sh install.sh --json-status` plus TV mode
 
 ## Changelog
 
+Full list in [CHANGELOG.md](CHANGELOG.md). 1.0.4, 1.0.6 and 1.0.7 were development builds without a GitHub release.
+
+**1.0.8**
+
+- AV Receiver Fix modules for C3 / G3 (`5.4.268-329.ptl4tv.5`) and C1 (`4.4.84-229.kcl4tv.6`), next to the existing C4 / G4 one.
+- AV Receiver Fix can run without the main switch, reports `Armed` / `Active Now` / `Load Failed`, and names Sony receivers.
+- Module refuses to load while the eARC transmitter is off, never logs through a hard-coded address after a fingerprint mismatch, and hides `hw_nonpcm` / `hw_rate` until the check has passed.
+- EDID is re-committed and the handshake recovered after QuickStart+ and HDMI +5V wake. Phantom HDMI ports on the C1 are filtered out.
+- Supported range stated as webOS 5 through 26. 2019 models (C9 / E9 / W9) are reported as unsupported.
+- Kernel profile export redacts more.
+
 **1.0.5**
 
-- Payload rewritten in Node.js (`earc_192k.js`). No `python3` or Entware needed for the main unlock, which extends it to webOS 4.5 through 26 (C9, CX, C1, C2, C3, C4, G4, G5). Upgrading over a Python-based install is handled: the old watcher is stopped and replaced.
+- Payload rewritten in Node.js (`earc_192k.js`). No `python3` or Entware needed for the main unlock. Upgrading over a Python-based install is handled: the old watcher is stopped and replaced.
 - More driver layouts: `/proc/lg/hdmi21` and `/proc/lgtv-driver/hdmi*` in addition to `/proc/lg/hdmi20`.
 - HDMI handshake refresh is automatic where the TV has Python and falls back to a replug prompt where it doesn't.
 - Watcher follows eARC and HDMI signal state through procfs and re-applies within about 2 to 3 seconds of a standby wake.
@@ -245,7 +260,7 @@ app/
   icon80.png  icon130.png  splash.png
   payload/
     earc_192k.js                 everything that runs on the TV
-    earc_avr_flag_<kernel>.ko    AV Receiver Fix modules, built from kmod/
+    earc_avr_flag_<kernel>.ko    AV Receiver Fix modules (three kernels), built from kmod/
 kmod/
   earc_avr_flag.c                module source (GPL-2.0-only)
   targets/<kernel>.h             addresses and fingerprints per kernel build

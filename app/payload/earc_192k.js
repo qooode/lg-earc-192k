@@ -12,7 +12,7 @@ var cp = require('child_process');
 var os = require('os');
 var zlib = require('zlib');
 
-var VERSION = "1.0.5";
+var VERSION = "1.0.8";
 var APP_ID = "io.earc192k.unlock";
 var STATE_DIR = "/var/lib/earc-192k";
 var RUN_PRIMARY = "/run/earc-192k";
@@ -497,9 +497,10 @@ function parseArcPortInt(val) {
 function readDriverEarcOn() {
   try {
     var txt = fs.readFileSync("/proc/lgtv-driver/audio/sndout", 'utf8').slice(0, 4096).replace(/ /g, '');
+    if (txt.indexOf("EArcOnOff=") === -1) return null;
     return txt.indexOf("EArcOnOff=On") !== -1;
   } catch (e) {
-    return false;
+    return null;
   }
 }
 
@@ -597,8 +598,8 @@ function getEarcTopology(cfg, persistCache) {
     arcPort = parseArcPortInt(cfg.cachedArcPort);
   }
 
-  var driverEarc = readDriverEarcOn();
   var activation = String(arcState.arcActivation || "").trim();
+  var driverEarc = (readDriverEarcOn() === true);
   if (driverEarc && activation.toLowerCase() !== "earc") {
     activation = "eARC";
   }
@@ -636,10 +637,32 @@ function getEarcTopology(cfg, persistCache) {
   };
 }
 
-function discoverPorts() {
-  var out = [];
+var _CACHED_ACTIVE_LINKS = {};
+
+function readActivatedHdmiLinkCount(baseDir) {
+  if (Object.prototype.hasOwnProperty.call(_CACHED_ACTIVE_LINKS, baseDir)) {
+    return _CACHED_ACTIVE_LINKS[baseDir];
+  }
+  var count = 0;
+  try {
+    var txt = fs.readFileSync(path.join(baseDir, "devctrl", "video"), 'utf8').slice(0, 8192);
+    var m = /NUMBER_OF_ACTIVATED_LINK\s*\]\s*=>\s*\[\s*(?:0x)?([0-9a-fA-F]+)\s*\]/i.exec(txt);
+    if (m) {
+      var n = parseInt(m[1], 16);
+      if (!isNaN(n) && n >= 1 && n <= 8) count = n;
+    }
+  } catch (e) {}
+  if (count > 0) {
+    _CACHED_ACTIVE_LINKS[baseDir] = count;
+  }
+  return count;
+}
+
+function discoverPortsDetailed() {
+  var raw = [];
   var seen = {};
-  for (var r = 0; r < HDMI_PROC_ROOTS.length; r++) {
+  var r, i;
+  for (r = 0; r < HDMI_PROC_ROOTS.length; r++) {
     var base = HDMI_PROC_ROOTS[r];
     var entries = [];
     try {
@@ -647,7 +670,8 @@ function discoverPorts() {
     } catch (e) {
       continue;
     }
-    for (var i = 0; i < entries.length; i++) {
+    var activeLinks = readActivatedHdmiLinkCount(base);
+    for (i = 0; i < entries.length; i++) {
       var m = /^port(\d+)$/.exec(entries[i]);
       if (!m) continue;
       var idx = parseInt(m[1], 10);
@@ -655,12 +679,42 @@ function discoverPorts() {
       var rwPath = path.join(base, entries[i], "edid_file_rw");
       if (existsSyncSafe(rwPath)) {
         seen[idx] = true;
-        out.push([idx, rwPath]);
+        raw.push([idx, rwPath, activeLinks]);
       }
     }
   }
-  out.sort(function (a, b) { return a[0] - b[0]; });
-  return out;
+  raw.sort(function (a, b) { return a[0] - b[0]; });
+  var out = [];
+  var phantoms = {};
+  var seenPhys = {};
+  for (i = 0; i < raw.length; i++) {
+    var idx2 = raw[i][0];
+    var rw2 = raw[i][1];
+    var act2 = raw[i][2];
+    var phys = null;
+    try {
+      var edid = parseEdidText(fs.readFileSync(rw2));
+      if (edid) {
+        phys = inspectEdidCta(edid).physPort;
+      }
+    } catch (e2) {}
+    var matchesSlot = (phys !== null && phys === (idx2 + 1));
+    var overLinkLimit = (act2 >= 3 && idx2 >= act2 && (idx2 >= 4 || !matchesSlot));
+    var dupPhantom = (phys !== null && Object.prototype.hasOwnProperty.call(seenPhys, phys) && !matchesSlot);
+    if (overLinkLimit || dupPhantom) {
+      phantoms["port" + idx2] = true;
+      continue;
+    }
+    if (phys !== null) {
+      seenPhys[phys] = true;
+    }
+    out.push([idx2, rw2]);
+  }
+  return { ports: out, phantoms: phantoms };
+}
+
+function discoverPorts() {
+  return discoverPortsDetailed().ports;
 }
 
 function getDeclaredEdidBlocks(edid) {
@@ -859,6 +913,7 @@ function computeEdidUnlockPatch(edid, lpcmSads) {
  * and degrades gracefully on older webOS 4.5-6 TVs without Python (user unplugs HDMI 3s). */
 var _CACHED_PY_BIN = undefined;
 var _CACHED_HPD_V4L2 = null;
+var _LAST_HPD_PROBE_FAIL_MS = -10000;
 
 function findPythonBin() {
   if (_CACHED_PY_BIN !== undefined) return _CACHED_PY_BIN;
@@ -884,7 +939,7 @@ var PY_V4L2_HELPER = [
   " else: b=bytearray(struct.pack('<IIIiII',which,1,0,0,0,ca&0xFFFFFFFF));req=(3<<30)|(24<<16)|(ord('V')<<8)|nr",
   " fcntl.ioctl(fd,req,b,True)",
   "if sys.argv[1]=='probe':",
-  " pref=[];fb=[]",
+  " pref=[]",
   " for np in sorted(glob.glob('/sys/class/video4linux/video*/name')):",
   "  dp='/dev/'+os.path.basename(os.path.dirname(np))",
   "  try:",
@@ -893,8 +948,7 @@ var PY_V4L2_HELPER = [
   "  except Exception: continue",
   "  if 'earc' in lbl or 'cec' in lbl: continue",
   "  if 'hdmi' in lbl or lbl in ('o18','o20','o20n','e60','o22','o22n','m23','o24','o24n','o26'): pref.append(dp)",
-  "  else: fb.append(dp)",
-  " for dp in pref+fb:",
+  " for dp in pref:",
   "  fd=None",
   "  try:",
   "   fd=os.open(dp,os.O_RDWR|os.O_NONBLOCK)",
@@ -914,12 +968,30 @@ var PY_V4L2_HELPER = [
 ].join("\n");
 
 function discoverHdmiV4l2Hpd() {
-  if (_CACHED_HPD_V4L2 !== null) return _CACHED_HPD_V4L2;
+  if (_CACHED_HPD_V4L2 !== null && _CACHED_HPD_V4L2[0]) return _CACHED_HPD_V4L2;
+  var cachePath = null;
+  var curUp = readProcUptimeSec();
+  try {
+    cachePath = path.join(getRunDir(), "v4l2_hpd.json");
+    var cached = readJson(cachePath, null);
+    if (cached && typeof cached === 'object' && typeof cached.dev === 'string' && cached.dev.length > 0 && typeof cached.which === 'number') {
+      var cUp = (typeof cached.uptime === 'number') ? cached.uptime : -1;
+      if (cUp >= 0 && (curUp <= 0 || cUp <= (curUp + 5.0))) {
+        _CACHED_HPD_V4L2 = [cached.dev, cached.which];
+        return _CACHED_HPD_V4L2;
+      }
+    }
+  } catch (ce) {}
   var py = findPythonBin();
   if (!py) {
     _CACHED_HPD_V4L2 = ["", 0];
     return _CACHED_HPD_V4L2;
   }
+  var nowMs = monoMs();
+  if (_CACHED_HPD_V4L2 === null && (nowMs - _LAST_HPD_PROBE_FAIL_MS) < 10000) {
+    return ["", 0];
+  }
+  var res = ["", 0];
   try {
     var out = cp.execFileSync(py, ["-c", PY_V4L2_HELPER, "probe"], {
       encoding: 'utf8',
@@ -928,12 +1000,21 @@ function discoverHdmiV4l2Hpd() {
     }).trim();
     var parts = out.split(/\s+/);
     if (parts.length === 2 && parts[0]) {
-      _CACHED_HPD_V4L2 = [parts[0], parseInt(parts[1], 10) || 0];
-      return _CACHED_HPD_V4L2;
+      res = [parts[0], parseInt(parts[1], 10) || 0];
     }
   } catch (e) {}
-  _CACHED_HPD_V4L2 = ["", 0];
-  return _CACHED_HPD_V4L2;
+  if (res[0]) {
+    _CACHED_HPD_V4L2 = res;
+    if (cachePath) {
+      try {
+        atomicWriteJson(cachePath, { dev: res[0], which: res[1], uptime: curUp });
+      } catch (we) {}
+    }
+    return _CACHED_HPD_V4L2;
+  }
+  _CACHED_HPD_V4L2 = null;
+  _LAST_HPD_PROBE_FAIL_MS = monoMs();
+  return res;
 }
 
 function pulsePortHpd(hdmiPortNum) {
@@ -949,6 +1030,9 @@ function pulsePortHpd(hdmiPortNum) {
     });
     return true;
   } catch (e) {
+    _CACHED_HPD_V4L2 = null;
+    _LAST_HPD_PROBE_FAIL_MS = -10000;
+    try { fs.unlinkSync(path.join(getRunDir(), "v4l2_hpd.json")); } catch (ue) {}
     return false;
   }
 }
@@ -975,11 +1059,17 @@ function resolvePortStatusPath(portIdx, portDir) {
 
 function readPortVideoStatus(portIdx, portDir) {
   var statusPath = resolvePortStatusPath(portIdx, portDir);
-  var info = { connected: false, has5v: false, resolution: "", dolbyVision: false };
+  var info = { connected: false, has5v: false, pin5v: null, resolution: "", dolbyVision: false };
   try {
     var lines = fs.readFileSync(statusPath, 'utf8').split(/\r?\n/).slice(0, 26);
     var head = lines.join("\n");
-    if (/is5Vconnected\[1\]|connected:\s*on\b|PHY\s+Lock\[1\]/i.test(head)) {
+    if (/is5Vconnected\[1\]|connected:\s*on\b/i.test(head)) {
+      info.pin5v = true;
+      info.has5v = true;
+    } else if (/is5Vconnected\[0\]|connected:\s*off\b/i.test(head)) {
+      info.pin5v = false;
+    }
+    if (/PHY\s+Lock\[1\]/i.test(head)) {
       info.has5v = true;
     }
     var mDv = /Dolby HDR Info\[(\d+)\]/.exec(head);
@@ -996,13 +1086,22 @@ function readPortVideoStatus(portIdx, portDir) {
   return info;
 }
 
-function pulseConnectedInputs(topo, cfg, onlyUnlocked) {
+function pulseConnectedInputs(topo, cfg, onlyUnlocked, opts) {
   if (!cfg) cfg = loadConfig();
   if (!topo) topo = getEarcTopology(cfg, false);
+  opts = opts || {};
+  var recommitEdid = Boolean(opts.recommitEdid);
+  var onlyPortIndices = opts.onlyPortIndices || null;
+  var skipLabels = opts.skipLabels || null;
+  var pulsedIdxOut = opts.pulsedIdxOut || null;
+  var failedIdxOut = opts.failedIdxOut || null;
   var pulsed = [];
   var ports = discoverPorts();
+  var expectPulse = Boolean(findPythonBin());
+  var canPulse = expectPulse ? Boolean(discoverHdmiV4l2Hpd()[0]) : false;
   for (var i = 0; i < ports.length; i++) {
     var portIdx = ports[i][0];
+    if (onlyPortIndices && !onlyPortIndices[portIdx]) continue;
     var rwPath = ports[i][1];
     var portDir = path.dirname(rwPath);
     var edid = null;
@@ -1012,10 +1111,35 @@ function pulseConnectedInputs(topo, cfg, onlyUnlocked) {
     if (onlyUnlocked && !meta.unlocked192k) continue;
     var hdmiLabel = (meta.physPort !== null) ? meta.physPort : (portIdx + 1);
     if (topo.topologyReady && hdmiLabel === topo.arcPort) continue;
+    var labelStr = "HDMI " + hdmiLabel;
+    if (skipLabels && skipLabels[labelStr]) continue;
     var vid = readPortVideoStatus(portIdx, portDir);
     if (vid.has5v || vid.connected) {
-      if (pulsePortHpd(hdmiLabel)) {
-        pulsed.push("HDMI " + hdmiLabel);
+      var needRecommit = Boolean(recommitEdid && cfg.enabled && topo.topologyReady && meta.unlocked192k);
+      var wroteOk = true;
+      if (needRecommit) {
+        try {
+          wroteOk = Boolean(writeEdidAtomic(rwPath, formatEdidText(edid)));
+        } catch (we) {
+          wroteOk = false;
+        }
+        if (!wroteOk) {
+          if (failedIdxOut) failedIdxOut[portIdx] = true;
+          continue;
+        }
+        if (canPulse) {
+          sleepMsSync(100);
+        }
+      }
+      if (canPulse) {
+        if (pulsePortHpd(hdmiLabel)) {
+          pulsed.push(labelStr);
+          if (pulsedIdxOut) pulsedIdxOut[portIdx] = true;
+        } else {
+          if (failedIdxOut) failedIdxOut[portIdx] = true;
+        }
+      } else if (expectPulse) {
+        if (failedIdxOut) failedIdxOut[portIdx] = true;
       }
     }
   }
@@ -1024,13 +1148,29 @@ function pulseConnectedInputs(topo, cfg, onlyUnlocked) {
 
 function syncPorts(cfg, topo, pulseHpd) {
   if (pulseHpd === undefined) pulseHpd = true;
-  var ports = discoverPorts();
+  var disc = discoverPortsDetailed();
+  var ports = disc.ports;
+  var phantoms = disc.phantoms;
   if (!ports.length) return { changed: [], pulsed: [] };
   if (!topo) topo = getEarcTopology(cfg, true);
 
   var ledger = loadLedger();
+  var ledgerKeys = Object.keys(ledger);
+  var prunedLedger = false;
+  var pi;
+  for (pi = 0; pi < ledgerKeys.length; pi++) {
+    var lk = ledgerKeys[pi];
+    if (Object.prototype.hasOwnProperty.call(phantoms, lk)) {
+      delete ledger[lk];
+      prunedLedger = true;
+    }
+  }
+  if (prunedLedger) {
+    saveLedger(ledger);
+  }
   var changedLabels = [];
   var pulsedLabels = [];
+  var pulsedIndices = {};
   var earcReady = topo.topologyReady && earcSettingsValid(topo) && isEarcLinkActive(topo);
 
   for (var i = 0; i < ports.length; i++) {
@@ -1084,8 +1224,12 @@ function syncPorts(cfg, topo, pulseHpd) {
         changedLabels.push("HDMI " + hdmiLabel);
         if (pulseHpd) {
           var vid = readPortVideoStatus(portIdx, portDir);
-          if ((vid.has5v || vid.connected) && pulsePortHpd(hdmiLabel)) {
-            pulsedLabels.push("HDMI " + hdmiLabel);
+          if ((vid.has5v || vid.connected) && discoverHdmiV4l2Hpd()[0]) {
+            sleepMsSync(100);
+            if (pulsePortHpd(hdmiLabel)) {
+              pulsedLabels.push("HDMI " + hdmiLabel);
+              pulsedIndices[portIdx] = true;
+            }
           }
         }
       } else if (rbHash === curHash) {
@@ -1146,14 +1290,18 @@ function syncPorts(cfg, topo, pulseHpd) {
         changedLabels.push("HDMI " + hdmiLabel);
         if (pulseHpd) {
           var rvid = readPortVideoStatus(portIdx, portDir);
-          if ((rvid.has5v || rvid.connected) && pulsePortHpd(hdmiLabel)) {
-            pulsedLabels.push("HDMI " + hdmiLabel);
+          if ((rvid.has5v || rvid.connected) && discoverHdmiV4l2Hpd()[0]) {
+            sleepMsSync(100);
+            if (pulsePortHpd(hdmiLabel)) {
+              pulsedLabels.push("HDMI " + hdmiLabel);
+              pulsedIndices[portIdx] = true;
+            }
           }
         }
       }
     }
   }
-  return { changed: changedLabels, pulsed: pulsedLabels };
+  return { changed: changedLabels, pulsed: pulsedLabels, pulsedIndices: pulsedIndices };
 }
 
 function avrKoPath(scriptDir) {
@@ -1165,6 +1313,10 @@ function avrKoPath(scriptDir) {
   var installed = path.join(STATE_DIR, "earc_avr_flag_" + rel + ".ko");
   if (isFileSyncSafe(installed)) return installed;
   return null;
+}
+
+function shouldRunWatcher(cfg, scriptDir) {
+  return Boolean(cfg && (cfg.enabled || (cfg.avrFixEnabled && avrKoPath(scriptDir) !== null)));
 }
 
 function avrModuleLoaded() {
@@ -1219,6 +1371,58 @@ function readAvrSysfsParam(name) {
   }
 }
 
+function clearAvrLastError() {
+  var cands = [path.join(RUN_PRIMARY, "avr_last_error"), path.join(RUN_FALLBACK, "avr_last_error")];
+  for (var i = 0; i < cands.length; i++) {
+    try {
+      var st = fs.lstatSync(cands[i]);
+      if (st.isFile() && !st.isSymbolicLink() && st.uid === 0) {
+        fs.unlinkSync(cands[i]);
+      }
+    } catch (e) {}
+  }
+}
+
+function writeAvrLastError(errMsg) {
+  try {
+    var clean = String(errMsg || "").replace(/\s+/g, " ").trim().slice(0, 200) || "insmod failed";
+    atomicWriteBytes(path.join(getRunDir(), "avr_last_error"), bufFrom(clean + "\n", 'utf8'), 384);
+  } catch (e) {}
+}
+
+function readAvrLastError() {
+  try {
+    var p = path.join(getRunDir(), "avr_last_error");
+    var st = fs.lstatSync(p);
+    if (!st.isFile() || st.isSymbolicLink() || st.uid !== 0) return "";
+    return fs.readFileSync(p, 'utf8').replace(/\s+/g, " ").trim().slice(0, 200);
+  } catch (e) {
+    return "";
+  }
+}
+
+function loadAvrModule(ko, ch) {
+  try {
+    cp.execFileSync("/sbin/insmod", [ko, "channels=" + ch, "rate=192000"], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+    clearAvrLastError();
+    return { ok: true, error: "" };
+  } catch (e) {
+    var rawErr = "";
+    if (e && e.stderr) {
+      rawErr = Buffer.isBuffer(e.stderr) ? e.stderr.toString('utf8') : String(e.stderr);
+    }
+    if (!rawErr.trim() && e && e.message) {
+      rawErr = String(e.message);
+    }
+    var cleanErr = rawErr.replace(/\s+/g, " ").trim().slice(0, 200) || "insmod failed";
+    writeAvrLastError(cleanErr);
+    return { ok: false, error: cleanErr };
+  }
+}
+
 function readActiveHdmiAudio() {
   var out = {};
   try {
@@ -1256,16 +1460,76 @@ function readOutputArcChannels(aud) {
       } catch (e2) {}
     }
   }
+  var outesNon192Active = false;
+  try {
+    var outesTxt = fs.readFileSync("/proc/aaudio/module/OUTES_ARC/status", 'utf8').slice(0, 4096);
+    var mOutState = /^\s*=?\s*(?:Module\s+)?State\s*:\s*(\d+)/im.exec(outesTxt);
+    if (mOutState && parseInt(mOutState[1], 10) === 2) {
+      var mOutFreq = /^\s*=?\s*Freq\s*:\s*(\d+)/im.exec(outesTxt);
+      if (mOutFreq && parseInt(mOutFreq[1], 10) !== 192000) {
+        outesNon192Active = true;
+      } else {
+        var mOutCh = /^\s*=?\s*Ch\s*:\s*(\d+)/im.exec(outesTxt);
+        if (mOutCh) {
+          var outCh = parseInt(mOutCh[1], 10);
+          if (outCh === 2 || outCh === 8) return outCh;
+        }
+      }
+    }
+  } catch (eOut) {}
+  if (!outesNon192Active) {
+    var arcProcBases = [
+      "/proc/aaudio/processors/dsp1/ARC",
+      "/proc/aaudio/processors/dsp0/ARC"
+    ];
+    for (var ab = 0; ab < arcProcBases.length; ab++) {
+      var arcEntries = [];
+      try { arcEntries = fs.readdirSync(arcProcBases[ab]); } catch (eAb) { continue; }
+      for (var ai = 0; ai < arcEntries.length; ai++) {
+        try {
+          var arcProp = fs.readFileSync(path.join(arcProcBases[ab], arcEntries[ai], "prop"), 'utf8').slice(0, 4096);
+          if (/^state=running\b/m.test(arcProp)) {
+            var mPropCh = /^channels=\(int\)(2|8)\b/m.exec(arcProp);
+            if (mPropCh) {
+              return parseInt(mPropCh[1], 10);
+            }
+          }
+        } catch (eAp) {}
+      }
+    }
+    try {
+      var arcTxt = fs.readFileSync("/proc/aaudio/module/ARC/status", 'utf8').slice(0, 4096);
+      var mArcState = /^\s*=?\s*(?:Module\s+)?State\s*:\s*(\d+)/im.exec(arcTxt);
+      if (mArcState && parseInt(mArcState[1], 10) === 2) {
+        var mArcCh = /^\s*=?\s*channel\s*:\s*(\d+)/im.exec(arcTxt);
+        if (mArcCh) {
+          var arcCh = parseInt(mArcCh[1], 10);
+          if (arcCh === 2 || arcCh === 8) return arcCh;
+        }
+      }
+    } catch (eArc) {}
+    try {
+      var hdmiInTxt = fs.readFileSync("/proc/aaudio/module/HDMI_IN_0/status", 'utf8').slice(0, 4096);
+      var mInState = /^\s*=?\s*(?:Module\s+)?State\s*:\s*(\d+)/im.exec(hdmiInTxt);
+      if (mInState && parseInt(mInState[1], 10) === 2) {
+        var mInCh = /^\s*=?\s*Number of Channels\s*:\s*(\d+)/im.exec(hdmiInTxt);
+        if (mInCh) {
+          var inCh = parseInt(mInCh[1], 10);
+          if (inCh === 2 || inCh === 8) return inCh;
+        }
+      }
+    } catch (eIn) {}
+  }
   if (!aud) aud = readActiveHdmiAudio();
   if (aud && aud.sampleRate === 192000 && aud.codec === "PCM") {
+    if (outesNon192Active) return 0;
     try {
       var hdmiLines = fs.readFileSync("/proc/lgtv-driver/audio/hdmi", 'utf8').split(/\r?\n/);
       for (var h = 0; h < hdmiLines.length; h++) {
         var mCh = /^\s*Channel(?:Count)?\s*[=:]\s*(\d+)/i.exec(hdmiLines[h]);
         if (mCh) {
           var parsedCh = parseInt(mCh[1], 10);
-          if (parsedCh === 2 || parsedCh === 8) return parsedCh;
-          if (parsedCh > 2) return 8;
+          return (parsedCh === 2 || parsedCh === 8) ? parsedCh : 0;
         }
       }
     } catch (e3) {}
@@ -1275,12 +1539,17 @@ function readOutputArcChannels(aud) {
 }
 
 function syncAvrFlag(cfg, scriptDir, activeState, earcReady) {
+  if (!activeState) activeState = { channels: 0, failSig: "", retryAfterMs: 0 };
+  var result = false;
   withAvrLock(function () {
     var liveCfg = loadConfig();
     var ko = avrKoPath(scriptDir);
-    if (!earcReady || !liveCfg.avrFixEnabled || !liveCfg.enabled || !ko) {
+    if (!earcReady || !liveCfg.avrFixEnabled || !ko) {
       if (avrModuleLoaded()) unloadAvrModuleUnlocked();
+      if (!liveCfg.avrFixEnabled) clearAvrLastError();
       activeState.channels = 0;
+      activeState.failSig = "";
+      activeState.retryAfterMs = 0;
       return;
     }
     var aud = readActiveHdmiAudio();
@@ -1288,6 +1557,18 @@ function syncAvrFlag(cfg, scriptDir, activeState, earcReady) {
       var ch = readOutputArcChannels(aud);
       if (ch === 2 || ch === 8) {
         var loaded = avrModuleLoaded();
+        var curSig = ko + "|" + ch + "|" + aud.sampleRate + "|" + aud.codec;
+        if (loaded) {
+          clearAvrLastError();
+          var hwRate = readAvrSysfsParam("hw_rate");
+          if (hwRate && hwRate !== "192000") {
+            unloadAvrModuleUnlocked();
+            activeState.channels = 0;
+            activeState.failSig = curSig;
+            activeState.retryAfterMs = monoMs() + 1000;
+            return;
+          }
+        }
         var needReload = (!loaded || activeState.channels !== ch);
         if (!needReload && loaded) {
           var hwNonPcm = readAvrSysfsParam("hw_nonpcm");
@@ -1296,22 +1577,38 @@ function syncAvrFlag(cfg, scriptDir, activeState, earcReady) {
           }
         }
         if (needReload) {
-          if (loaded) unloadAvrModuleUnlocked();
-          try {
-            cp.execFileSync("/sbin/insmod", [ko, "channels=" + ch, "rate=192000"], { stdio: 'ignore' });
-            activeState.channels = ch;
-          } catch (e) {
-            activeState.channels = 0;
+          var nowMs = monoMs();
+          if (!loaded && activeState.failSig === curSig && activeState.retryAfterMs && nowMs < activeState.retryAfterMs) {
+            return;
           }
+          if (loaded) unloadAvrModuleUnlocked();
+          var loadRes = loadAvrModule(ko, ch);
+          if (loadRes.ok) {
+            activeState.channels = ch;
+            activeState.failSig = "";
+            activeState.retryAfterMs = 0;
+            result = true;
+          } else {
+            activeState.channels = 0;
+            activeState.failSig = curSig;
+            activeState.retryAfterMs = monoMs() + 5000;
+          }
+        } else if (loaded) {
+          activeState.failSig = "";
+          activeState.retryAfterMs = 0;
+          result = true;
         }
       }
       return;
     }
+    activeState.failSig = "";
+    activeState.retryAfterMs = 0;
     if (avrModuleLoaded()) {
       unloadAvrModuleUnlocked();
       activeState.channels = 0;
     }
   }, false);
+  return result;
 }
 
 function isWatcherCmdline(cmd) {
@@ -1586,6 +1883,7 @@ function performUninstall(cfg) {
   try { saveConfig(cfg); } catch (e0) {}
   stopWatcher();
   unloadAvrModule(true);
+  clearAvrLastError();
   var restored = syncPorts(cfg).changed;
   if (existsSyncSafe(INIT_HOOK)) {
     try { fs.unlinkSync(INIT_HOOK); } catch (e) {}
@@ -1616,6 +1914,7 @@ function collectStatus(scriptDir) {
     return {
       ok: false,
       version: VERSION,
+      kernelRelease: (function () { try { return os.release() || ""; } catch (e) { return ""; } })(),
       error: "This LG TV model does not expose /proc HDMI EDID controls."
     };
   }
@@ -1664,16 +1963,27 @@ function collectStatus(scriptDir) {
     if (String(nonEarcPorts[i].inputFormat || "").toLowerCase() !== "pcm") allInputsPcm = false;
   }
 
+  var modLoadedNow = avrModuleLoaded();
+  if (modLoadedNow || !cfg.avrFixEnabled) {
+    clearAvrLastError();
+  }
+  var avrErr = (cfg.avrFixEnabled && koSupported && !modLoadedNow) ? readAvrLastError() : "";
+
   var standbyReason = "";
-  if (cfg.enabled) {
+  var avrActiveCfg = Boolean(cfg.avrFixEnabled && koSupported);
+  if (cfg.enabled || avrActiveCfg) {
     if (!earcActive) {
       standbyReason = "Waiting for active eARC connection";
     } else if (!settingsOk) {
       standbyReason = "LG Pass-Through setting needed";
-    } else if (unlockedCount === 0) {
-      standbyReason = allInputsPcm
-        ? "HDMI Input Audio Format is set to PCM (click Auto-Fix below)"
-        : "Waiting for eligible HDMI input";
+    } else if (unlockedCount === 0 && !(avrActiveCfg && modLoadedNow)) {
+      if (cfg.enabled) {
+        standbyReason = allInputsPcm
+          ? "HDMI Input Audio Format is set to PCM (click Auto-Fix below)"
+          : "Waiting for eligible HDMI input";
+      } else {
+        standbyReason = "Turn on Switch 1 if your receiver does not advertise 192 kHz";
+      }
     }
   }
 
@@ -1683,7 +1993,8 @@ function collectStatus(scriptDir) {
     enabled: cfg.enabled,
     avrFixEnabled: cfg.avrFixEnabled && koSupported,
     avrFixSupported: koSupported,
-    avrFixActiveNow: avrModuleLoaded(),
+    avrFixActiveNow: modLoadedNow,
+    avrFixError: avrErr,
     kernelRelease: (function () { try { return os.release() || ""; } catch (e) { return ""; } })(),
     watcherRunning: watcherPidInfo() !== null,
     bootHookInstalled: existsSyncSafe(INIT_HOOK),
@@ -1720,18 +2031,28 @@ function fingerprintsEqual(a, b) {
   return true;
 }
 
-function readFastSignalState() {
-  var earcOn = readDriverEarcOn();
+function bootMonoDeltaMs() {
+  var up = readProcUptimeSec();
+  if (up > 0) return Math.round(up * 1000) - monoMs();
+  return Date.now() - monoMs();
+}
+
+function readFastSignalState(fallbackEarcOn) {
+  var drvEarc = readDriverEarcOn();
+  var earcOn = (drvEarc === null) ? Boolean(fallbackEarcOn) : drvEarc;
   var ports = discoverPorts();
   var parts = [earcOn ? "E1" : "E0"];
+  var pin5vByPort = {};
   for (var i = 0; i < ports.length; i++) {
     var pIdx = ports[i][0];
     var pDir = path.dirname(ports[i][1]);
     var vid = readPortVideoStatus(pIdx, pDir);
-    parts.push("p" + pIdx + ":" + (vid.has5v ? "1" : "0") + (vid.connected ? "1" : "0"));
+    pin5vByPort[pIdx] = vid.pin5v;
+    parts.push("p" + pIdx + ":" + (vid.has5v ? "1" : "0") + (vid.connected ? "1" : "0") + (vid.pin5v === true ? "V" : (vid.pin5v === false ? "v" : "?")));
   }
   return {
     earcOn: earcOn,
+    pin5vByPort: pin5vByPort,
     sig: parts.join("|")
   };
 }
@@ -1766,7 +2087,13 @@ function runWatchDaemon(scriptDir) {
   var lastDriverEarcOn = null;
   var lastTopoCheck = -15000;
   var lastEarcReady = false;
-  var avrState = { channels: 0 };
+  var hasCompletedFirstTopo = false;
+  var lastBootDelta = bootMonoDeltaMs();
+  var pendingWakeResyncUntil = 0;
+  var pin5vLowTicks = {};
+  var pendingPortWakeUntil = {};
+  var lastPortPulseMs = {};
+  var avrState = { channels: 0, failSig: "", retryAfterMs: 0 };
   if (avrModuleLoaded()) {
     var initCh = parseInt(readAvrSysfsParam("channels") || "0", 10);
     if (initCh === 2 || initCh === 8) {
@@ -1781,7 +2108,7 @@ function runWatchDaemon(scriptDir) {
     }
     try {
       var cfgTick = loadConfig();
-      if (!cfgTick.avrFixEnabled || !cfgTick.enabled) {
+      if (!cfgTick.avrFixEnabled || avrKoPath(scriptDir) === null) {
         if (avrModuleLoaded()) {
           unloadAvrModule(false);
         }
@@ -1807,37 +2134,146 @@ function runWatchDaemon(scriptDir) {
         return;
       }
 
-      if (!cfg.enabled) {
+      if (!shouldRunWatcher(cfg, scriptDir)) {
         if (avrModuleLoaded()) {
           unloadAvrModule(false);
         }
         avrState.channels = 0;
-        lastFps = {};
-        lastSignalSig = "";
-        lastDriverEarcOn = readDriverEarcOn();
-        setTimeout(tick, 3000);
+        try {
+          var pidParts = fs.readFileSync(pfile, 'utf8').trim().split(/\s+/);
+          if (parseInt(pidParts[0], 10) === myPid) {
+            fs.unlinkSync(pfile);
+          }
+        } catch (pe) {}
+        cleanup();
         return;
       }
 
-      var curFps = readEdidFingerprints();
-      var curSig = readFastSignalState();
-      var earcJustWoke = (lastDriverEarcOn === false && curSig.earcOn === true);
+      var curEnabled = Boolean(cfg.enabled);
       var now = monoMs();
-      if (!fingerprintsEqual(curFps, lastFps) || curSig.sig !== lastSignalSig || (now - lastTopoCheck) >= 15000) {
+      var curBootDelta = bootMonoDeltaMs();
+      var strJustResumed = (curBootDelta - lastBootDelta) >= 10000;
+      lastBootDelta = curBootDelta;
+      if (strJustResumed) {
+        _CACHED_ACTIVE_LINKS = {};
+        if (curEnabled) {
+          pendingWakeResyncUntil = now + 30000;
+        }
+      }
+
+      var curFps = curEnabled ? readEdidFingerprints() : {};
+      var curSig = readFastSignalState(lastEarcReady);
+      var earcJustWoke = (lastDriverEarcOn === false && curSig.earcOn === true);
+
+      var pKeys = Object.keys(curSig.pin5vByPort);
+      var pkIdx, pKey, pVal;
+      for (pkIdx = 0; pkIdx < pKeys.length; pkIdx++) {
+        pKey = pKeys[pkIdx];
+        pVal = curSig.pin5vByPort[pKey];
+        if (pVal === false) {
+          pin5vLowTicks[pKey] = (pin5vLowTicks[pKey] || 0) + 1;
+        } else if (pVal === true) {
+          if ((pin5vLowTicks[pKey] || 0) >= 2 && curEnabled) {
+            pendingPortWakeUntil[pKey] = now + 30000;
+          }
+          pin5vLowTicks[pKey] = 0;
+        } else {
+          pin5vLowTicks[pKey] = 0;
+        }
+      }
+
+      var duePorts = {};
+      var hasPendingPortWake = false;
+      var pwKeys = Object.keys(pendingPortWakeUntil);
+      for (pkIdx = 0; pkIdx < pwKeys.length; pkIdx++) {
+        pKey = pwKeys[pkIdx];
+        if (pendingPortWakeUntil[pKey] > now) {
+          if (curSig.pin5vByPort[pKey] !== false && (now - (lastPortPulseMs[pKey] || -60000)) >= 15000) {
+            duePorts[pKey] = true;
+            hasPendingPortWake = true;
+          }
+        } else {
+          delete pendingPortWakeUntil[pKey];
+        }
+      }
+      var hasPendingStr = (pendingWakeResyncUntil > now);
+      if (!hasPendingStr) {
+        pendingWakeResyncUntil = 0;
+      }
+
+      if (
+        strJustResumed ||
+        hasPendingStr ||
+        hasPendingPortWake ||
+        !fingerprintsEqual(curFps, lastFps) ||
+        curSig.sig !== lastSignalSig ||
+        (now - lastTopoCheck) >= 15000
+      ) {
         withTxLock(function () {
           var freshCfg = loadConfig();
+          cfg = freshCfg;
+          curEnabled = Boolean(freshCfg.enabled);
+          var prevEarcReady = lastEarcReady;
           var topo = getEarcTopology(freshCfg, true);
-          if (lastDriverEarcOn === false && topo.driverEarcOn) {
+          var nowReady = topo.topologyReady && earcSettingsValid(topo) && isEarcLinkActive(topo);
+          if ((lastDriverEarcOn === false && topo.driverEarcOn) || (hasCompletedFirstTopo && !prevEarcReady && nowReady)) {
             earcJustWoke = true;
           }
-          lastEarcReady = topo.topologyReady && earcSettingsValid(topo) && isEarcLinkActive(topo);
+          lastEarcReady = nowReady;
+          hasCompletedFirstTopo = true;
           var syncRes = syncPorts(freshCfg, topo, true);
-          if (earcJustWoke && lastEarcReady && syncRes.changed.length === 0) {
-            pulseConnectedInputs(topo, freshCfg, true);
+          var skipLabels = {};
+          var pulsedNow = {};
+          var si;
+          for (si = 0; si < syncRes.pulsed.length; si++) {
+            skipLabels[syncRes.pulsed[si]] = true;
+          }
+          if (syncRes.pulsedIndices) {
+            var spKeys = Object.keys(syncRes.pulsedIndices);
+            for (si = 0; si < spKeys.length; si++) {
+              pulsedNow[spKeys[si]] = true;
+            }
+          }
+          if (curEnabled && lastEarcReady) {
+            var failedNow = {};
+            var fKeys;
+            if (earcJustWoke || strJustResumed || hasPendingStr) {
+              pulseConnectedInputs(topo, freshCfg, true, {
+                recommitEdid: true,
+                skipLabels: skipLabels,
+                pulsedIdxOut: pulsedNow,
+                failedIdxOut: failedNow
+              });
+              pendingWakeResyncUntil = 0;
+              pendingPortWakeUntil = {};
+              fKeys = Object.keys(failedNow);
+              for (si = 0; si < fKeys.length; si++) {
+                pendingPortWakeUntil[fKeys[si]] = now + 30000;
+              }
+            } else if (hasPendingPortWake) {
+              pulseConnectedInputs(topo, freshCfg, true, {
+                recommitEdid: true,
+                onlyPortIndices: duePorts,
+                skipLabels: skipLabels,
+                pulsedIdxOut: pulsedNow,
+                failedIdxOut: failedNow
+              });
+              var dpKeys = Object.keys(duePorts);
+              for (si = 0; si < dpKeys.length; si++) {
+                if (!failedNow[dpKeys[si]]) {
+                  delete pendingPortWakeUntil[dpKeys[si]];
+                }
+              }
+            }
+          }
+          var pNowMs = monoMs();
+          var pnKeys = Object.keys(pulsedNow);
+          for (si = 0; si < pnKeys.length; si++) {
+            lastPortPulseMs[pnKeys[si]] = pNowMs;
           }
         });
-        lastFps = readEdidFingerprints();
-        var postSig = readFastSignalState();
+        lastFps = curEnabled ? readEdidFingerprints() : {};
+        var postSig = readFastSignalState(lastEarcReady);
         lastSignalSig = postSig.sig;
         lastDriverEarcOn = postSig.earcOn;
         lastTopoCheck = monoMs();
@@ -1891,6 +2327,11 @@ function matchesKernelSymFilter(sym) {
   }
   return (
     sym.indexOf("audio_hal_earc_") === 0 ||
+    sym.indexOf("MIXED_IP_AUDIO_SetEarc") === 0 ||
+    sym.indexOf("AUDIO_SetEarc") === 0 ||
+    sym.indexOf("_SetEarc") === 0 ||
+    sym.indexOf("gEarc") === 0 ||
+    sym.indexOf("earc_") === 0 ||
     sym.indexOf("aud_") === 0 ||
     sym.indexOf("output_") === 0
   );
@@ -2113,20 +2554,51 @@ function buildUstarTarGz(baseDir, folderName, fileNames) {
   return zlib.gzipSync(tarRaw);
 }
 
-function redactDeviceInfo(raw) {
+var _SENSITIVE_KEY_BODY =
+  "(?:[A-Za-z0-9_.-]*(?:serial|nduid|duid|uuid)[A-Za-z0-9_.-]*" +
+  "|(?:[A-Za-z0-9_.-]*[_.-])?(?:eth\\d*addr|wifi\\w*addr|bt\\w*addr|wired\\w*addr|device_?id|chip_?id)" +
+  "|(?:wifi_|bt_|eth\\d*_|wired_|wlan_|lan_)?mac(?:_?addr(?:ess)?)?\\d*" +
+  "|(?:wired_|wifi_|local_|wan_|lan_|host_|device_)?ip(?:v[46])?(?:_?addr(?:ess)?)?)";
+var _RE_JSON_STR_PII = new RegExp('("' + _SENSITIVE_KEY_BODY + '"\\s*:\\s*)"(?:\\\\.|[^"\\\\])*"', 'gi');
+var _RE_JSON_VAL_PII = new RegExp('("' + _SENSITIVE_KEY_BODY + '"\\s*:\\s*)(?!")([^\\s,\\}\\]]+)', 'gi');
+var _RE_KV_EQ_PII = new RegExp('(\\b' + _SENSITIVE_KEY_BODY + '\\s*=\\s*)(?:"[^"]*"|\'[^\']*\'|[^\\s,;|]+)', 'gi');
+var _RE_KV_COLON_PII = new RegExp('(\\b' + _SENSITIVE_KEY_BODY + '\\s*:\\s*)(?!<REDACTED>|"<REDACTED>")(?:"[^"]*"|\'[^\']*\'|[^\\s,;\\}\\]]+)', 'gi');
+var _RE_LINE_FALLBACK_PII = new RegExp(
+  '^(\\s*"?(?:' + _SENSITIVE_KEY_BODY + '|[A-Za-z0-9_ .-]*?(?:serial|nduid|duid|uuid|wired_?addr|wifi_?addr|bt_?addr|eth\\d*addr|device_?id|chip_?id|\\bmac\\b|\\bip\\b)[A-Za-z0-9_ .-]*?)"?\\s*([:=])\\s*)(.*)$',
+  'i'
+);
+
+function redactPiiText(raw) {
   if (!raw) return "";
-  var lines = raw.split(/\r?\n/);
+  var scrubbed = String(raw)
+    .replace(_RE_JSON_STR_PII, '$1"<REDACTED>"')
+    .replace(_RE_JSON_VAL_PII, '$1"<REDACTED>"')
+    .replace(_RE_KV_EQ_PII, '$1<REDACTED>')
+    .replace(
+      /\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b|\b(?:[0-9A-Fa-f]{2}-){5}[0-9A-Fa-f]{2}\b/g,
+      "<REDACTED>"
+    );
+  var lines = scrubbed.split(/\r?\n/);
   var out = [];
   for (var i = 0; i < lines.length; i++) {
-    if (/serial|nduid|wired_addr|wifi_addr|bt_addr|mac|uuid|device_id/i.test(lines[i])) {
-      var idx = lines[i].indexOf(':');
-      if (idx < 0) idx = lines[i].indexOf('=');
-      out.push((idx > 0 ? lines[i].slice(0, idx + 1) : "redacted:") + " [REDACTED]");
+    var line = lines[i];
+    var trimmed = line.trim();
+    if (trimmed.charAt(0) === '{' || trimmed.charAt(0) === '[') {
+      out.push(line);
+      continue;
+    }
+    var mProp = _RE_LINE_FALLBACK_PII.exec(line);
+    if (mProp && (mProp[2] === ':' || !/\s+[A-Za-z_][A-Za-z0-9_.-]*\s*=/.test(mProp[3]))) {
+      out.push(mProp[1] + "<REDACTED>");
     } else {
-      out.push(lines[i]);
+      out.push(line.replace(_RE_KV_COLON_PII, '$1<REDACTED>'));
     }
   }
   return out.join("\n");
+}
+
+function redactDeviceInfo(raw) {
+  return redactPiiText(raw);
 }
 
 function exportKernelInfo() {
@@ -2147,15 +2619,42 @@ function exportKernelInfo() {
   try {
     fs.mkdirSync(pkgDir, 448);
     var filesWritten = [];
-    function addText(name, content) {
+    var addText = function (name, content) {
       writeNewFileExclusiveSync(path.join(pkgDir, name), bufFrom(String(content || ""), 'utf8'), 384);
       filesWritten.push(name);
-    }
+    };
 
-    var unameAll = execTextSafe("/bin/uname", ["-a"]).trim() ||
-      execTextSafe("/usr/bin/uname", ["-a"]).trim() ||
-      (os.type() + " " + rel + " " + os.arch());
-    addText("uname.txt", unameAll + "\n");
+    var sysSummary = redactPiiText(os.type() + " " + rel + " " + os.arch());
+    var procVer = "";
+    if (existsSyncSafe("/proc/version")) {
+      try {
+        procVer = redactPiiText(fs.readFileSync("/proc/version", 'utf8').trim());
+      } catch (ev) {
+        procVer = "";
+      }
+    }
+    var unameAll = sysSummary;
+    addText("uname.txt", (procVer ? (sysSummary + "\n" + procVer) : sysSummary) + "\n");
+
+    if (existsSyncSafe("/proc/cmdline")) {
+      try {
+        addText("cmdline.txt", redactPiiText(fs.readFileSync("/proc/cmdline", 'utf8').trim()) + "\n");
+      } catch (ec) {}
+    }
+    if (existsSyncSafe("/proc/iomem")) {
+      try {
+        var iomemLines = fs.readFileSync("/proc/iomem", 'utf8').split(/\r?\n/);
+        var kmemLines = [];
+        for (var im = 0; im < iomemLines.length; im++) {
+          if (/\b(?:Kernel\b|System RAM\b)/i.test(iomemLines[im])) {
+            kmemLines.push(redactPiiText(iomemLines[im]));
+          }
+        }
+        if (kmemLines.length) {
+          addText("iomem-kernel.txt", kmemLines.join("\n") + "\n");
+        }
+      } catch (ei) {}
+    }
 
     if (isFileSyncSafe("/etc/starfish-release")) {
       try { addText("starfish-release.txt", fs.readFileSync("/etc/starfish-release", 'utf8')); } catch (e1) {}
@@ -2168,7 +2667,7 @@ function exportKernelInfo() {
     for (var nb = 0; nb < nyxBins.length; nb++) {
       if (isExecutableSync(nyxBins[nb])) {
         var osInfo = execTextSafe(nyxBins[nb], ["OSInfo", "query"]);
-        if (osInfo) addText("nyx-osinfo.txt", osInfo);
+        if (osInfo) addText("nyx-osinfo.txt", redactPiiText(osInfo));
         var devInfo = execTextSafe(nyxBins[nb], ["DeviceInfo", "query"]);
         if (devInfo) addText("nyx-deviceinfo.txt", redactDeviceInfo(devInfo));
         break;
@@ -2272,6 +2771,8 @@ function main() {
       }
       if (cfg.enabled) {
         syncPorts(cfg);
+      }
+      if (shouldRunWatcher(cfg, scriptDir)) {
         startWatcherBg(scriptPath);
       }
     });
@@ -2294,8 +2795,10 @@ function main() {
         var bootRes = syncPorts(cfg, topo, true);
         bootPulsed = bootRes.pulsed;
         if (inst.upgraded && !bootRes.changed.length) {
-          bootPulsed = pulseConnectedInputs(topo, cfg);
+          bootPulsed = pulseConnectedInputs(topo, cfg, true, { recommitEdid: true });
         }
+      }
+      if (shouldRunWatcher(cfg, path.dirname(bootTarget))) {
         startWatcherBg(bootTarget);
       }
     });
@@ -2324,7 +2827,7 @@ function main() {
       enChanged = enRes.changed;
       enPulsed = enRes.pulsed;
       if (!enChanged.length) {
-        enPulsed = pulseConnectedInputs(topo, cfg);
+        enPulsed = pulseConnectedInputs(topo, cfg, true, { recommitEdid: true });
       }
       startWatcherBg(enTarget);
     });
@@ -2343,7 +2846,7 @@ function main() {
       if (cfg.enabled) {
         syncPorts(cfg, topo, false);
       }
-      pulsed = pulseConnectedInputs(topo, cfg);
+      pulsed = pulseConnectedInputs(topo, cfg, false, { recommitEdid: Boolean(cfg.enabled) });
     });
     st = collectStatus(scriptDir);
     st.pulsedPorts = pulsed;
@@ -2353,15 +2856,32 @@ function main() {
 
   if (cmd === "--disable") {
     var disChanged = [];
+    var disDir = scriptDir;
     withTxLock(function () {
       var cfg = loadConfig();
       cfg.enabled = false;
       saveConfig(cfg);
-      stopWatcher();
-      unloadAvrModule(true);
       disChanged = syncPorts(cfg).changed;
+      if (shouldRunWatcher(cfg, scriptDir)) {
+        var installedJs = path.join(STATE_DIR, "earc_192k.js");
+        if (isFileSyncSafe(installedJs)) {
+          var inst = ensureInstalled(scriptPath, false);
+          installedJs = inst.target;
+          disDir = path.dirname(installedJs);
+          cfg = loadConfig();
+        }
+        if (shouldRunWatcher(cfg, disDir)) {
+          startWatcherBg(isFileSyncSafe(installedJs) ? installedJs : scriptPath);
+        } else {
+          stopWatcher();
+          unloadAvrModule(true);
+        }
+      } else {
+        stopWatcher();
+        unloadAvrModule(true);
+      }
     });
-    st = collectStatus(scriptDir);
+    st = collectStatus(disDir);
     st.changedPorts = disChanged;
     console.log(JSON.stringify(st));
     return;
@@ -2372,25 +2892,37 @@ function main() {
     var tdir = scriptDir;
     var earlyOut = null;
     withTxLock(function () {
-      var inst = ensureInstalled(scriptPath, false);
-      tdir = path.dirname(inst.target);
-      if (want && avrKoPath(tdir) === null) {
-        var errSt = collectStatus(tdir);
+      if (want && avrKoPath(scriptDir) === null) {
+        var errSt = collectStatus(scriptDir);
         errSt.ok = false;
         errSt.error = "AV Receiver Fix is not supported on kernel " + (errSt.kernelRelease || "unknown") + " (not needed for Sonos).";
         earlyOut = errSt;
         return;
       }
+      var inst = ensureInstalled(scriptPath, false);
+      var avrTarget = inst.target;
+      tdir = path.dirname(avrTarget);
+      if (want && avrKoPath(tdir) === null) {
+        var copyErrSt = collectStatus(tdir);
+        copyErrSt.ok = false;
+        copyErrSt.error = "Failed to install AV Receiver Fix kernel module into " + tdir + ".";
+        earlyOut = copyErrSt;
+        return;
+      }
+      clearAvrLastError();
       var cfg = loadConfig();
       cfg.avrFixEnabled = want;
       saveConfig(cfg);
       if (!want) {
         unloadAvrModule(true);
-      } else if (cfg.enabled) {
-        stopWatcher();
-        startWatcherBg(inst.target);
+      }
+      if (shouldRunWatcher(cfg, tdir)) {
+        if (want) {
+          stopWatcher();
+        }
+        startWatcherBg(avrTarget);
       } else {
-        unloadAvrModule(true);
+        stopWatcher();
       }
     });
     console.log(JSON.stringify(earlyOut || collectStatus(tdir)));
@@ -2448,7 +2980,10 @@ function main() {
     process.exit(1);
   }
   console.log("LG eARC 192 kHz Unlocker v" + st.version);
-  console.log("  Enabled: " + st.enabled + " | Watcher: " + st.watcherRunning + " | Boot Hook: " + st.bootHookInstalled + " | AVR Fix: " + st.avrFixEnabled);
+  console.log("  Enabled: " + st.enabled + " | Watcher: " + st.watcherRunning + " | Boot Hook: " + st.bootHookInstalled + " | AVR Fix: " + st.avrFixEnabled + (st.avrFixActiveNow ? " (ACTIVE NOW)" : ""));
+  if (st.avrFixError) {
+    console.log("  AVR Fix Error: " + st.avrFixError);
+  }
   console.log("  eARC Port: HDMI " + (st.arcHDMIPort || "?") + " (" + st.arcActivation + ") | LG Settings OK: " + st.lgSettingsOk);
   if (st.standbyReason) {
     console.log("  Note: " + st.standbyReason);
@@ -2484,6 +3019,11 @@ if (require.main === module) {
     earcSettingsValid: earcSettingsValid,
     isEarcLinkActive: isEarcLinkActive,
     parseArcPortInt: parseArcPortInt,
+    readOutputArcChannels: readOutputArcChannels,
+    shouldRunWatcher: shouldRunWatcher,
+    syncAvrFlag: syncAvrFlag,
+    redactPiiText: redactPiiText,
+    redactDeviceInfo: redactDeviceInfo,
     acquireLockFile: acquireLockFile,
     releaseLockFile: releaseLockFile
   };

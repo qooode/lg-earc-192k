@@ -1,16 +1,24 @@
 # Building & Porting `earc_avr_flag.ko` (Optional AV Receiver Static Fix)
 
-> **Note:** Sonos and auto-detecting eARC soundbars **do not use or load any `.ko` kernel module**. Switch 1 works 100% in pure userland across webOS 4.5–26 (`LG C9` through `G5`). This optional GPL-2.0 module is used **only** when the user explicitly turns **On** Switch 2 (*AV Receiver Fix — Stop Static on Denon / Marantz / Yamaha*).
+> **Note:** Sonos and auto-detecting eARC soundbars **do not use or load any `.ko` kernel module**. Switch 1 works 100% in pure userland across webOS 5–26 (`LG CX` through `G5`). This optional GPL-2.0 module is used **only** when the user explicitly turns **On** Switch 2 (*AV Receiver Fix — Stop Static on Denon / Marantz / Yamaha / Sony*).
+
+## Bundled Kernel Targets
+
+| Kernel Release (`uname -r`) | LG SoC / TV Models | `struct module` (`size` / `init` / `exit`) | Code Model & ABI | eARC HAL Family | Kernel Imports |
+|---|---|---|---|---|---|
+| `4.4.84-229.kcl4tv.6` | `O20N` (`OLED C1` / `G1`, webOS 6) | `0x300` / `0x158` / `0x2d8` | `-mcmodel=large` (`CONFIG_ARM64_ERRATUM_843419=y`, ARMv8.0) | `MIXED_IP_AUDIO_SetEarc*` | `param_get_uint`, `param_set_uint`, `printk` |
+| `5.4.268-329.ptl4tv.5` | `O22N` (`OLED C3` / `G3`, webOS 25 / FW `33.31.68`) | `0x380` / `0x150` / `0x338` | `-mcmodel=small` (`TARGET_LINUX_5X_ABI`, `.note.Linux` + PLTs, no PAC/BTI) | `audio_hal_earc_set_*` | `param_get_uint`, `param_set_uint` (`printk` via `VA_PRINTK`) |
+| `6.12.44-352` | `O24` (`OLED C4` / `G4`, webOS 24/25) | `0x4c0` / `0x138` / `0x480` | `-mcmodel=small` (`.note.Linux` + PAC/BTI) | `audio_hal_earc_set_*` | `param_get_uint`, `param_set_uint` (`_printk` via `VA_PRINTK`) |
 
 ## Architecture: Hybrid 64-bit `aarch64` Kernel + 32-bit `armv7l` Userland
 
-LG webOS OLED SoCs across **O18 through O24 (`LG C9` through `C4` / `G4`, and newer O24/O26 models)** use a **hybrid 64/32-bit Linux layout**:
+LG webOS OLED SoCs across **O20 through O24 (`LG CX` / `C1` through `C4` / `G4`, and newer O24/O26 models)** use a **hybrid 64/32-bit Linux layout**:
 - **Kernel space is 64-bit `aarch64`** (`uname -m` reports `aarch64`), so loadable kernel modules (`.ko`) must be compiled as freestanding `aarch64-linux-gnu` ELF relocatables matching the target kernel's `vermagic` and `struct module` layout.
 - **Userland is 32-bit `armv7l`** (stock `/usr/bin/node` and system utilities are 32-bit ARMv7 binaries). Userland communicates with `earc_avr_flag.ko` exclusively through `/sbin/insmod`, `/sbin/rmmod`, and text sysfs files under `/sys/module/earc_avr_flag/parameters/`, avoiding any 32/64-bit ioctl pointer-width mismatch.
 
 ### Sysfs Parameters & `< 0.05 ms` Hardware State Readback
 
-`earc_avr_flag.ko` imports **only two standard kernel parameter helpers** (`param_set_uint` and `param_get_uint`) and exposes four `0400` (`S_IRUSR`) entries in `/sys/module/earc_avr_flag/parameters/`:
+`earc_avr_flag.ko` imports **only standard `EXPORT_SYMBOL` kernel parameter helpers** (`param_set_uint`, `param_get_uint`, plus `printk` on Linux 4.4 where `printk` is exported directly) and exposes four `0400` (`S_IRUSR`) entries in `/sys/module/earc_avr_flag/parameters/`:
 - `channels` (`uint_ops`): requested channel count passed at `insmod` (`2` or `8`).
 - `rate` (`uint_ops`): requested sample rate passed at `insmod` (`48000` or `192000`).
 - `hw_nonpcm` (`uint_ro_ops`, read-only `.set = param_set_readonly` returning `-EINVAL`, `.arg = (void *)VA_HAL_NONPCM`): live readback of LG's in-kernel `VA_HAL_NONPCM` shadow word (`0` = LPCM, `1` = IEC-61937 non-PCM). If LG's audio service resets `NONPCM` to `0` mid-session (for example across pause, seek, or stream re-latch), the watcher detects `"0"` in `< 0.05 ms` via a single sysfs read and immediately re-applies `NONAUDIO=1`.
@@ -25,10 +33,10 @@ python3 kmod/build_ko.py
 python3 build_ipk.py
 ```
 
-`kmod/build_ko.py` compiles `kmod/earc_avr_flag.c` against every header in `kmod/targets/*.h`, places `earc_avr_flag_<uname-r>.ko` into `app/payload/`, and verifies:
-1. Exact `struct module` size and `init_module` / `cleanup_module` relocation offsets.
-2. Exact `vermagic` and Linux 6.x `.note.Linux` + AArch64 BTI/PAC properties (`-mbranch-protection=standard`).
-3. Zero unexpected unresolved kernel symbols (`param_set_uint` and `param_get_uint` only).
+`kmod/build_ko.py` compiles `kmod/earc_avr_flag.c` atomically (`.ko.tmp` -> `verify_abi` -> `os.replace`) against every header in `kmod/targets/*.h`, places `earc_avr_flag_<uname-r>.ko` into `app/payload/`, and verifies:
+1. Exact `struct module` size and `init_module` / `cleanup_module` relocation offsets against `TARGET_MODULE_*`.
+2. Exact `vermagic`, code model (`TARGET_MCMODEL`: `"large"` on Linux 4.x kernels with `CONFIG_ARM64_ERRATUM_843419=y` where `ADRP` `R_AARCH64_ADR_PREL_PG_HI21` reloc `275` is disabled in `apply_relocate_add`; `"small"` on Linux 6.x), and target-specific ABI notes (`.note.Linux` + `.note.gnu.property` PAC/BTI when `TARGET_LINUX_6X_ABI` is defined).
+3. Explicit per-target AArch64 relocation whitelist (forbidding `ADRP` / `LO12` relocations under `-mcmodel=large`), zero unexpected unresolved kernel symbols (`param_set_uint` and `param_get_uint`, plus `printk` when `VA_PRINTK` is omitted), and zero leaked host build paths.
 
 ---
 
@@ -60,6 +68,7 @@ Because LG's eARC HAL symbols (`audio_hal_earc_set_*`) are local (`t`) symbols r
    - `TARGET_MODULE_SIZE`: size of `.gnu.linkonce.this_module` (e.g. `0x4c0`)
    - `TARGET_MODULE_INIT` / `TARGET_MODULE_EXIT`: relocation offsets of `init_module` and `cleanup_module` in `.rela.gnu.linkonce.this_module` (e.g. `0x138` and `0x480`)
    - `TARGET_VERMAGIC`: exact `vermagic=` string from `.modinfo`
+   - `TARGET_MCMODEL`: inspect relocations in `stock_module.ko` (`llvm-readelf -rW stock_module.ko`) or `/proc/config.gz` (`CONFIG_ARM64_ERRATUM_843419=y`) — use `"large"` on Linux 4.x kernels that forbid `R_AARCH64_ADR_PREL_PG_HI21` (`ADRP`, reloc `275`), and `"small"` on Linux 6.x kernels with `TARGET_LINUX_6X_ABI`.
 
 2. **Decompress `/boot/Image.lz4-*` (`LZ4P` chunked format) to extract 48-byte prologs & HAL shadow globals:**
    LG's `/boot/Image.lz4-*` uses a 32-byte `LZ4P` header (`4c 5a 34 50`) followed by `N` little-endian `uint32` compressed chunk sizes (`256 KiB` uncompressed chunks; `data_start = 32 + 4 * N`). Disassemble `audio_hal_earc_set_on`, `audio_hal_earc_set_output_format`, `audio_hal_earc_set_mute`, and `audio_hal_earc_set_channel` to read:

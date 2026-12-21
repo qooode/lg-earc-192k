@@ -11,6 +11,8 @@
 
 #define TARGET_KERNEL_RELEASE "6.12.44-352"
 #define TARGET_VERMAGIC       "6.12.44 SMP preempt mod_unload aarch64"
+#define TARGET_LINUX_6X_ABI   1
+#define TARGET_MCMODEL        "small"
 
 /* struct module layout from stock LG 6.12.44-352 .ko (.gnu.linkonce.this_module) */
 #define TARGET_MODULE_SIZE    0x4c0

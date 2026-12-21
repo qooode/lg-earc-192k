@@ -39,6 +39,7 @@ html,body{width:1920px;height:1080px;background:#070b13;color:#f1f5f9;overflow:h
 .toggle-hint{font-size:15.5px;color:#8b9bb4}
 .sw-pill{padding:6px 19px;border-radius:999px;font-size:17px;font-weight:800;background:#16a34a;color:#031c0d;flex-shrink:0}
 .sw-pill.off{background:#334155;color:#cbd5e1}
+.sw-pill.err{background:#be123c;color:#fff1f2}
 
 .diag-card{flex:0.78;background:#0c121e;border:1.5px solid #1c273b;border-radius:22px;padding:24px 30px;display:flex;flex-direction:column;justify-content:space-between}
 .kv-list{margin-top:12px;display:flex;flex-direction:column;gap:11px}
@@ -112,7 +113,7 @@ html,body{width:1920px;height:1080px;background:#070b13;color:#f1f5f9;overflow:h
 
         <button id="btnAvrFix" class="toggle-bar" tabindex="0">
           <span class="tl-wrap">
-            <span class="toggle-lbl">AV Receiver Fix (Stop Static on Denon / Marantz / Yamaha)</span>
+            <span class="toggle-lbl">AV Receiver Fix (Stop Static on Denon / Marantz / Yamaha / Sony)</span>
             <span id="avrHint" class="toggle-hint">Leave Off for Sonos &mdash; turn On only if your AV Receiver plays static on TrueHD or DTS-HD</span>
           </span>
           <span id="swAvr" class="sw-pill off">Off</span>
@@ -280,13 +281,26 @@ html,body{width:1920px;height:1080px;background:#070b13;color:#f1f5f9;overflow:h
     avrSupported = !!st.avrFixSupported;
     currentKernelRelease = String(st.kernelRelease || '');
 
-    var readyNow = st.enabled && st.earcLinkActive && st.lgSettingsOk && (Number(st.unlockedInputCount || 0) > 0);
+    var avrFixError = String(st.avrFixError || '');
+    var avrActiveNow = !!st.avrFixActiveNow;
+    var avrHealthy = currentAvrFix && !avrFixError;
+    var anyActive = currentEnabled || currentAvrFix;
+    var readyNow = (currentEnabled || avrHealthy) && st.earcLinkActive && st.lgSettingsOk && (Number(st.unlockedInputCount || 0) > 0 || (avrHealthy && avrActiveNow));
     var topStatus = document.getElementById('topStatus');
-    if (!st.enabled) {
+    if (!anyActive) {
       topStatus.textContent = 'Off (Stock TV Behavior)';
       topStatus.className = 'lchip red';
+    } else if (currentAvrFix && avrFixError) {
+      topStatus.textContent = 'AVR Fix Load Failed';
+      topStatus.className = 'lchip red';
     } else if (readyNow) {
-      topStatus.textContent = '\u2713 Active & Ready';
+      if (currentEnabled && currentAvrFix) {
+        topStatus.textContent = avrActiveNow ? '\u2713 Active & AVR Fix Live (NONAUDIO=1)' : '\u2713 Active & AVR Fix Armed';
+      } else if (currentEnabled) {
+        topStatus.textContent = '\u2713 Active & Ready';
+      } else {
+        topStatus.textContent = avrActiveNow ? '\u2713 AVR Fix Active Now (NONAUDIO=1)' : '\u2713 AVR Fix Armed & Ready';
+      }
       topStatus.className = 'lchip green';
     } else {
       topStatus.textContent = 'Standby: ' + (st.standbyReason || 'Check eARC');
@@ -304,21 +318,29 @@ html,body{width:1920px;height:1080px;background:#070b13;color:#f1f5f9;overflow:h
       swAvr.textContent = 'Kernel N/A';
       swAvr.className = 'sw-pill off';
       btnAvr.className = btnAvr.className.replace(/\s*disabled/g, '') + ' disabled';
-      avrHint.textContent = 'Not needed for Sonos. For Denon / Marantz / Yamaha on Linux '
+      avrHint.textContent = 'Not needed for Sonos. For Denon / Marantz / Yamaha / Sony on Linux '
         + (st.kernelRelease || 'this kernel')
         + ', no kernel module is bundled yet (run install.sh --export-kernel-info).';
+    } else if (currentAvrFix && avrFixError) {
+      swAvr.textContent = 'Load Failed';
+      swAvr.className = 'sw-pill err';
+      btnAvr.className = btnAvr.className.replace(/\s*disabled/g, '');
+      avrHint.textContent = 'AVR Fix Load Failed: ' + avrFixError;
+      setMsg('AVR Fix Load Failed: ' + avrFixError);
     } else {
-      swAvr.textContent = currentAvrFix ? 'On' : 'Off';
+      swAvr.textContent = currentAvrFix ? (avrActiveNow ? 'Active Now' : 'Armed (On)') : 'Off';
       swAvr.className = currentAvrFix ? 'sw-pill' : 'sw-pill off';
       btnAvr.className = btnAvr.className.replace(/\s*disabled/g, '');
       avrHint.textContent = currentAvrFix
-        ? 'Active: stops static on Denon / Marantz / Yamaha AV Receivers (turn Off if using Sonos)'
+        ? (avrActiveNow
+            ? 'AVR Fix Active Now (NONAUDIO=1): stamping bitstream flags on live 192 kHz stream'
+            : 'AVR Fix Active (Applying on 192 kHz): armed for Denon / Marantz / Yamaha / Sony receivers')
         : 'Leave Off for Sonos \u2014 turn On only if your AV Receiver plays static on TrueHD or DTS-HD';
     }
 
     setPillState('pillTruehd', 'TrueHD Atmos', readyNow);
     setPillState('pillDdp', 'Dolby Digital Plus 7.1', readyNow);
-    setPillState('pillDtshd', 'DTS-HD / DTS:X', readyNow && currentAvrFix);
+    setPillState('pillDtshd', 'DTS-HD / DTS:X', readyNow && avrHealthy);
     setPillState('pillDts', 'DTS 5.1', st.earcLinkActive && st.lgSettingsOk);
     setPillState('pillDd', 'Dolby Digital 5.1', st.earcLinkActive && st.lgSettingsOk);
 
@@ -337,16 +359,16 @@ html,body{width:1920px;height:1080px;background:#070b13;color:#f1f5f9;overflow:h
     kvAud.className = 'kv-v ' + (la.sampleRate >= 192000 ? 'ok' : '');
 
     var kvWatch = document.getElementById('kvWatch');
-    if (st.enabled && st.bootHookInstalled && st.watcherRunning) {
+    if (anyActive && st.bootHookInstalled && st.watcherRunning) {
       kvWatch.textContent = '\u2713 Boot + Fast Wake';
-    } else if (st.enabled && st.bootHookInstalled) {
+    } else if (anyActive && st.bootHookInstalled) {
       kvWatch.textContent = '\u2713 Enabled on Boot';
-    } else if (st.enabled) {
+    } else if (anyActive && st.watcherRunning) {
       kvWatch.textContent = 'Active';
     } else {
       kvWatch.textContent = 'Off';
     }
-    kvWatch.className = 'kv-v ' + (st.enabled ? 'ok' : '');
+    kvWatch.className = 'kv-v ' + ((anyActive && (st.watcherRunning || st.bootHookInstalled)) ? 'ok' : '');
 
     var html = '';
     for (var i = 0; i < st.ports.length; i++) {
@@ -384,7 +406,9 @@ html,body{width:1920px;height:1080px;background:#070b13;color:#f1f5f9;overflow:h
     runPy(cmd, true, function (st, reply) {
       if (render(st)) {
         if (!st.enabled) {
-          setMsg('Turned off and restored stock LG TV audio settings.');
+          setMsg(st.avrFixEnabled
+            ? 'EDID unlock off (stock TV EDID). AV Receiver Fix remains active.'
+            : 'Turned off and restored stock LG TV HDMI EDID.');
         } else if (st.pulsedPorts && st.pulsedPorts.length) {
           setMsg('Unlocked & refreshed ' + st.pulsedPorts.join(', ') + '! Start your TrueHD Atmos movie now.');
         } else if (!st.hpdSupported) {
@@ -400,18 +424,26 @@ html,body{width:1920px;height:1080px;background:#070b13;color:#f1f5f9;overflow:h
 
   controls[1].onclick = function () {
     if (!avrSupported) {
-      setMsg('Not needed for Sonos. For Denon / Marantz / Yamaha on Linux '
+      setMsg('Not needed for Sonos. For Denon / Marantz / Yamaha / Sony on Linux '
         + (currentKernelRelease || 'this kernel')
         + ', no kernel module is bundled yet (run install.sh --export-kernel-info).');
       return;
     }
     var cmd = currentAvrFix ? '--avr-fix-off' : '--avr-fix-on';
-    setMsg(currentAvrFix ? 'Turning off AV Receiver Fix...' : 'Turning on AV Receiver Fix for Denon / Marantz / Yamaha...');
-    runPy(cmd, true, function (st) {
+    setMsg(currentAvrFix ? 'Turning off AV Receiver Fix...' : 'Turning on AV Receiver Fix...');
+    runPy(cmd, true, function (st, reply) {
       if (render(st)) {
-        setMsg(st.avrFixEnabled
-          ? 'AV Receiver Fix On: stops static on Denon / Marantz / Yamaha receivers.'
-          : 'AV Receiver Fix Off (recommended for Sonos).');
+        if (st.avrFixEnabled && st.avrFixError) {
+          setMsg('AVR Fix Load Failed: ' + st.avrFixError);
+        } else {
+          setMsg(st.avrFixEnabled
+            ? (st.avrFixActiveNow
+                ? 'AV Receiver Fix Active Now (NONAUDIO=1).'
+                : 'AV Receiver Fix Armed & Ready (applies automatically on 192 kHz playback).')
+            : 'AV Receiver Fix Off (recommended for Sonos).');
+        }
+      } else if (reply && reply.stderrString) {
+        setMsg('Error: ' + String(reply.stderrString).trim());
       }
     });
   };
