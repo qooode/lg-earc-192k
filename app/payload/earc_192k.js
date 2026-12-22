@@ -1538,6 +1538,408 @@ function readOutputArcChannels(aud) {
   return 0;
 }
 
+// GX DTS-HD input recovery. Keep this in the single-file boot payload.
+var GX_KERNEL = "4.4.84-219.jcl4tvmr.6";
+var GX_MODULE_SHA256 = "0d635e13f14ac7bec9c0bedbc28731e7541cc86590ea1077d0897c460cdd6e15";
+var GX_IMAGE_SHA256 = "f93b7ad963f071ae8812274d9a261ee4c1661697be140deea6bbd260e003bed0";
+var GX_PATH = "/proc/lg/hdmi20/";
+var GX_OWNER = path.join(RUN_PRIMARY, "gx-dts.json");
+var gx = { next: 0, phase: "idle", guard: null, port: null, verified: null };
+
+function gxRead(file) {
+  return fs.readFileSync(file, "utf8");
+}
+
+function gxWrite(file, data) {
+  var fd = fs.openSync(file, "r+");
+  try {
+    if (fs.writeSync(fd, data) !== data.length) throw Error("short driver write");
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function gxControl(index, value) {
+  gxWrite(GX_PATH + "devctrl/audio", index + " " + value + "\n");
+}
+
+// Controls are shared across inputs. Never set FORCE_UNMUTE.
+function gxValues() {
+  var lines = gxRead(GX_PATH + "devctrl/audio").split("\n");
+  return ["27 UNMUTE", "28 TYPE", "34 HBR", "30 CHANNEL"].map(function (key) {
+    var parts = key.split(" ");
+    var prefix = "[#" + parts[0] + "]. [HDMI21__AUDIO_FORCE_" + parts[1] + " ";
+    var rows = lines.filter(function (line) { return line.indexOf(prefix) === 0; });
+    if (rows.length !== 1) throw Error("GX schema");
+    return parseInt(/\[(0x[0-9a-fA-F]{8})\]/.exec(rows[0])[1], 16);
+  });
+}
+
+function gxLine() {
+  return Number(/\[(\d+)\]/.exec(gxRead(GX_PATH + "line_aud"))[1]);
+}
+
+function gxOwned(id) {
+  try {
+    return JSON.parse(gxRead(GX_OWNER)).id === id;
+  } catch (e) {
+    return false;
+  }
+}
+
+function gxControlsMatch(type, hbr, channels) {
+  var values = gxValues();
+  return values[0] === 0 && values[1] === type && values[2] === hbr && values[3] === channels;
+}
+
+function gxReset(id) {
+  if (!gxOwned(id)) return true;
+  try {
+    var lease = JSON.parse(gxRead(GX_OWNER));
+    if (lease.id !== id) return true;
+    if (lease.stage === "probe" && gxLine() === 4) gxWrite(GX_PATH + "line_aud", "0\n");
+    if (lease.stage === "active") {
+      if (gxValues()[2] === 2) gxControl(34, 0);
+      if (gxValues()[1] === 2) gxControl(28, 0);
+      if (gxValues()[3] === 8) gxControl(30, 0);
+      var v = gxValues();
+      if (v[1] === 2 || v[2] === 2 || v[3] === 8) return false;
+    }
+    if (gxOwned(id)) fs.unlinkSync(GX_OWNER);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+// This child only restores the controls owned by its parent. During a
+// synchronous topology refresh it checks the data path independently.
+function gxGuard(id) {
+  if (!process.send || os.release() !== GX_KERNEL || !gxOwned(id)) return;
+  gx.port = JSON.parse(gxRead(GX_OWNER)).port;
+  var expiry = monoMs() + 2400;
+  var closing = false;
+  var inspect = 0;
+  var last = null;
+
+  function close() {
+    closing = true;
+    if (gxReset(id)) process.exit(0);
+  }
+  process.on("disconnect", close);
+  process.on("SIGTERM", close);
+  process.on("message", function (msg) {
+    if (msg === "end" || monoMs() > expiry) return close();
+    if (msg === id && !closing) {
+      expiry = monoMs() + 2400;
+      inspect = 0;
+    }
+    if (msg === "topology" && !closing) {
+      expiry = monoMs() + 6500;
+      inspect = monoMs() + 900;
+      last = null;
+    }
+  });
+  setInterval(function () {
+    if (closing || monoMs() > expiry || !gxOwned(id)) return close();
+    if (inspect && monoMs() >= inspect) {
+      try {
+        var v = gxLiveCounter();
+        if (
+          !v ||
+          v === last ||
+          !gxRoute() ||
+          !readDriverEarcOn() ||
+          !gxControlsMatch(2, 2, 8) ||
+          !avrModuleLoaded()
+        ) {
+          return close();
+        }
+        last = v;
+        inspect = monoMs() + 550;
+      } catch (e) {
+        close();
+      }
+    }
+  }, 150);
+  process.send("ready");
+}
+
+function gxStop(ms) {
+  var lease = gx.guard;
+  gx.phase = "idle";
+  gx.next = monoMs() + ms;
+  gx.guard = null;
+  gx.port = null;
+  if (!lease) return;
+  gxReset(lease.id);
+  if (lease.child && lease.child.connected) {
+    try {
+      lease.child.send("end");
+    } catch (e) {}
+  }
+}
+
+function gxVerified(dir) {
+  if (gx.verified !== null) return gx.verified;
+  if (os.release() !== GX_KERNEL || dir !== STATE_DIR || getRunDir() !== RUN_PRIMARY) return false;
+  var ko = avrKoPath(dir);
+  gx.verified = !!ko && sha256Hex(fs.readFileSync(ko)) === GX_MODULE_SHA256 &&
+    sha256Hex(fs.readFileSync("/boot/Image.lz4-" + GX_KERNEL)) === GX_IMAGE_SHA256;
+  return gx.verified;
+}
+
+function gxMap(label, arc, rows) {
+  if (!/^[1-4]$/.test(String(label)) || !/^[1-4]$/.test(String(arc)) || label === arc) return null;
+  var found = rows.filter(function (r) {
+    return r.label === label;
+  });
+  if (found.length !== 1 || !found[0].connected || !found[0].ready) return null;
+  var idx = found[0].index;
+  if (
+    !/^[0-3]$/.test(String(idx)) ||
+    rows.filter(function (r) {
+      return r.index === idx;
+    }).length !== 1
+  ) {
+    return null;
+  }
+  return { label: label, index: idx };
+}
+
+function gxPorts() {
+  return discoverPorts().map(function (p) {
+    var info = inspectEdidCta(parseEdidText(fs.readFileSync(p[1])));
+    return {
+      label: info.physPort,
+      index: p[0],
+      ready: info.unlocked192k,
+      connected: readPortVideoStatus(p[0], path.dirname(p[1])).connected
+    };
+  });
+}
+
+function gxRoute() {
+  var result = lunaCall("luna://com.webos.settingsservice/getSystemSettings", { category: "sound" }, 700);
+  if (!result.returnValue || !result.settings || !result.dimension) return false;
+  var s = result.settings;
+  var m = /^hdmi([1-4])$/.exec(result.dimension.input);
+  if (
+    !m ||
+    s["inputAudioFormatHDMI" + m[1]] !== "bitstream" ||
+    s.soundOutputDigital !== "passThrough" ||
+    s.eArcSupport !== "on" ||
+    s.soundOutput !== "external_arc"
+  ) {
+    return false;
+  }
+  var selected = gxMap(Number(m[1]), Number(loadConfig().cachedArcPort), gxPorts());
+  if (!selected || (gx.port && (gx.port.index !== selected.index || gx.port.label !== selected.label)))
+    return false;
+  gx.port = selected;
+  return true;
+}
+
+// The GX suppresses DTS-HD before it reaches the decoder. Require fresh
+// IEC 61937 type 0x11 on the active link, including the suppressed audio side.
+function gxMatch(log, since, idx) {
+  var rows = log.split("\n").filter(function (l) {
+    var m = /^\[\s*([0-9.]+)\]/.exec(l);
+    return (
+      m &&
+      Number(m[1]) > since &&
+      l.indexOf("HDMI21_HAL_Rx_Get_AudioType") >= 0 &&
+      l.indexOf("HDMI[" + idx + "] byte0") >= 0
+    );
+  });
+  return (
+    rows.length >= 2 &&
+    rows.every(function (l) {
+      return /byte0\[aud:4, link:0\], pc\[aud:fefe, link:411\], dvi\[0\] HBR\[0\]/i.test(l);
+    })
+  );
+}
+
+function gxProbe() {
+  if (gxLine() !== 0) return false;
+  var start = readProcUptimeSec() + 0.01;
+  try {
+    gxWrite(GX_PATH + "line_aud", "4\n");
+    cp.execFileSync("/bin/usleep", ["135000"], { timeout: 400 });
+  } finally {
+    if (gxLine() === 4) gxWrite(GX_PATH + "line_aud", "0\n");
+  }
+  return (
+    gxLine() === 0 &&
+    gxMatch(
+      cp.execFileSync("/bin/dmesg", [], { encoding: "utf8", maxBuffer: 4194304, timeout: 600 }),
+      start,
+      gx.port.index
+    )
+  );
+}
+
+function gxClaim() {
+  var id = crypto.randomBytes(16).toString("hex");
+  writeNewFileExclusiveSync(
+    GX_OWNER,
+    bufFrom(JSON.stringify({ id: id, port: gx.port, stage: "probe" }), "ascii"),
+    384
+  );
+  var lease = { id: id, start: monoMs(), ready: false };
+  gx.guard = lease;
+  gx.phase = "probe";
+  lease.child = cp.fork(__filename, ["--gx-lease", id], { silent: true });
+  lease.child.on("message", function (m) {
+    if (m === "ready") lease.ready = true;
+  });
+  function failed() {
+    if (gx.guard === lease) gxStop(5000);
+  }
+  lease.child.on("exit", failed);
+  lease.child.on("error", failed);
+}
+
+function gxInputOk(status, port) {
+  var m = /Hdmi Port No\.\s*:\s*(\d+)/.exec(status);
+  return !!(
+    port &&
+    m &&
+    Number(m[1]) === port.index &&
+    /Number of Channels\s*:\s*8\b/.test(status) &&
+    /\bState\s*:\s*2\b/.test(status)
+  );
+}
+
+function gxInput() {
+  return gxRead("/proc/aaudio/module/HDMI_IN_0/status");
+}
+
+// The output helper can report Master Audio even when the input opened
+// with only two channels. Wait for the decoder to settle before loading it.
+function gxReady() {
+  var lease = gx.guard;
+  return (
+    !!lease &&
+    gx.phase === "active" &&
+    monoMs() - lease.since >= 1050 &&
+    gxOwned(lease.id) &&
+    gxControlsMatch(2, 2, 8) &&
+    gxInputOk(gxInput(), gx.port)
+  );
+}
+
+function gxLiveCounter() {
+  var status = gxInput();
+  if (
+    !gxInputOk(status, gx.port) ||
+    !/channel\s*:\s*8\b/.test(gxRead("/proc/aaudio/module/ARC/status")) ||
+    !/Hdmi mode\s*:\s*4\b/.test(status)
+  ) {
+    return null;
+  }
+  var m = /\(Only ES\)\s*:\s*(\d+)\/(\d+)/.exec(status);
+  return m && Number(m[1]) > 0 && Number(m[2]) > 0 ? m[2] : null;
+}
+
+function gxCandidate(raw) {
+  return (
+    /^HDMIConnected=1$/m.test(raw) &&
+    /^SamplingRate=192000$/m.test(raw) &&
+    /^N=24576$/m.test(raw) &&
+    /^Codec=NO_AUDIO$/m.test(raw) &&
+    /^AudioData=0$/m.test(raw)
+  );
+}
+
+// Only the watcher in STATE_DIR may start a probe. Retry after a seek,
+// but do not carry a previous stream's overrides into the next one.
+function gxTick(cfg, dir, ready) {
+  try {
+    if (os.release() !== GX_KERNEL) return;
+    var now = monoMs();
+    var lease = gx.guard;
+    if (!lease && now < gx.next) return;
+    if (!ready || !cfg.avrFixEnabled) return gxStop(0);
+    var raw = gxRead("/proc/lgtv-driver/audio/hdmi");
+    if (!/^HDMIConnected=1$/m.test(raw) || !/^SamplingRate=192000$/m.test(raw) || !/^N=24576$/m.test(raw))
+      return gxStop(0);
+    var gap = gxCandidate(raw);
+    if (!lease && !gap) return;
+    if (!gxVerified(dir) || !readDriverEarcOn()) return gxStop(3000);
+    if (!lease) {
+      if (!gxControlsMatch(0, 0, 0) || gxLine() !== 0 || !gxRoute()) return gxStop(3000);
+      return gxClaim();
+    }
+    if (!gxOwned(lease.id) || !lease.child.connected) return gxStop(2000);
+    if (!lease.ready) {
+      if (now - lease.start > 5500) gxStop(3000);
+      return;
+    }
+    lease.child.send(lease.id);
+    if (gx.phase === "probe") {
+      if (
+        !gap ||
+        !gxProbe() ||
+        !gxRoute() ||
+        !gxControlsMatch(0, 0, 0) ||
+        !gxOwned(lease.id) ||
+        !gxCandidate(gxRead("/proc/lgtv-driver/audio/hdmi")) ||
+        monoMs() - now > 1500
+      ) {
+        return gxStop(5500);
+      }
+      atomicWriteBytes(
+        GX_OWNER,
+        bufFrom(JSON.stringify({ id: lease.id, port: gx.port, stage: "active" }), "ascii"),
+        384
+      );
+      gxControl(30, 8);
+      if (!gxControlsMatch(0, 0, 8)) return gxStop(5000);
+      gxControl(28, 2);
+      if (!gxControlsMatch(2, 0, 8)) return gxStop(5000);
+      gxControl(34, 2);
+      if (!gxControlsMatch(2, 2, 8)) return gxStop(5000);
+      gx.phase = "active";
+      lease.since = monoMs();
+      lease.route = lease.since;
+      lease.flow = lease.since;
+      return;
+    }
+    if (!gxControlsMatch(2, 2, 8)) return gxStop(3000);
+    if (now - lease.route > 950) {
+      if (!gxRoute()) return gxStop(0);
+      lease.route = now;
+    }
+    if (now - lease.since < 950) return;
+    if (!/^Codec=PCM$/m.test(raw) || !/^AudioData=1$/m.test(raw)) return gxStop(300);
+    var count = gxLiveCounter();
+    if (lease.last && (!count || Number(count) < Number(lease.last))) return gxStop(150);
+    if (count && count !== lease.last) {
+      lease.flow = now;
+      lease.last = count;
+    }
+    if (
+      (now - lease.since > 4600 && !avrModuleLoaded()) ||
+      now - lease.flow > (lease.last ? 900 : 4300)
+    ) {
+      return gxStop(400);
+    }
+  } catch (e) {
+    gxStop(3000);
+  }
+}
+
+function gxTopologyRefresh() {
+  var lease = gx.guard;
+  if (!lease || gx.phase !== "active" || !lease.child.connected) return;
+  try {
+    if (gxLiveCounter() !== null && avrModuleLoaded()) lease.child.send("topology");
+  } catch (e) {
+    gxStop(3000);
+  }
+}
+
 function syncAvrFlag(cfg, scriptDir, activeState, earcReady) {
   if (!activeState) activeState = { channels: 0, failSig: "", retryAfterMs: 0 };
   var result = false;
@@ -1553,8 +1955,8 @@ function syncAvrFlag(cfg, scriptDir, activeState, earcReady) {
       return;
     }
     var aud = readActiveHdmiAudio();
-    if (aud.sampleRate === 192000 && aud.codec === "PCM") {
-      var ch = readOutputArcChannels(aud);
+    if (aud.sampleRate === 192000 && aud.codec === "PCM" && (!gx.guard || gxReady())) {
+      var ch = gx.guard ? 8 : readOutputArcChannels(aud);
       if (ch === 2 || ch === 8) {
         var loaded = avrModuleLoaded();
         var curSig = ko + "|" + ch + "|" + aud.sampleRate + "|" + aud.codec;
@@ -2108,6 +2510,7 @@ function runWatchDaemon(scriptDir) {
     }
     try {
       var cfgTick = loadConfig();
+      gxTick(cfgTick, scriptDir, lastEarcReady);
       if (!cfgTick.avrFixEnabled || avrKoPath(scriptDir) === null) {
         if (avrModuleLoaded()) {
           unloadAvrModule(false);
@@ -2209,6 +2612,7 @@ function runWatchDaemon(scriptDir) {
         curSig.sig !== lastSignalSig ||
         (now - lastTopoCheck) >= 15000
       ) {
+        gxTopologyRefresh();
         withTxLock(function () {
           var freshCfg = loadConfig();
           cfg = freshCfg;
@@ -2755,6 +3159,11 @@ function main() {
   var scriptPath = path.resolve(__filename);
   var scriptDir = path.dirname(scriptPath);
   var st;
+
+  if (cmd === "--gx-lease") {
+    gxGuard(process.argv[3]);
+    return;
+  }
 
   if (cmd === "--watch-daemon") {
     runWatchDaemon(scriptDir);

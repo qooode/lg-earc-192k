@@ -53,7 +53,7 @@ typedef u32 (*find_mod_fn)(const void *, u32);
 #define AIMC_CMD_STOP         0x10020000U
 #define HDMI_CMD_SET_MODE     0x4301000cU
 #define HDMI_CMD_SET_PCM_CH   0x43020004U
-#define ARC_CMD_OUT_FORMAT    0x60000010U
+#define ARC_CMD_OUT_FORMAT    (0x60000000U | (TARGET_ARC_FMT_WORDS * 4U))
 #define ARC_CMD_ES_OUT        0x60050004U
 #define ARC_CMD_CHANNELS      0x60060004U
 #define ARC_CMD_BYTE0_MODE    0x60070004U
@@ -77,7 +77,7 @@ static u32 saved_hdmi_uid;
 static u32 saved_hdmi_port;
 static u32 orig_hdmi_ch;
 static u32 orig_es_flag;
-static u32 orig_arc_fmt[4];
+static u32 orig_arc_fmt[TARGET_ARC_FMT_WORDS];
 
 static int find_active_hdmi_decoder(u32 *out_port, u32 *out_uid, u32 *out_pcm_ch)
 {
@@ -156,7 +156,7 @@ int init_module(void)
 
 #ifdef TARGET_O20N_ADEC_ES
     u32 arc_uid = *(volatile u32 *)VA_ARC_UID;
-    if (arc_uid != 0x7eU && (arc_uid & 0xffff0000U) != 0x03500000U) {
+    if (arc_uid != TARGET_ARC_UID && (arc_uid & 0xffff0000U) != TARGET_ARC_UID_PREFIX) {
         return -19; /* -ENODEV */
     }
 
@@ -173,7 +173,7 @@ int init_module(void)
     orig_hdmi_ch = active_hdmi_ch ? active_hdmi_ch : orig_ch;
     orig_es_flag = *(volatile u32 *)VA_ARC_ES_FLAG;
     volatile u32 *arc_fmt_p = (volatile u32 *)VA_ARC_FMT;
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < TARGET_ARC_FMT_WORDS; i++) {
         orig_arc_fmt[i] = arc_fmt_p[i];
     }
     /* Guard against self-poisoning if a prior HAL reset left stale ES cache while nonpcm == 0 */
@@ -182,7 +182,9 @@ int init_module(void)
         orig_arc_fmt[0] = 0U;
         orig_arc_fmt[1] = orig_rate;
         orig_arc_fmt[2] = 2U;
-        orig_arc_fmt[3] = 0U;
+        for (int i = 3; i < TARGET_ARC_FMT_WORDS; i++) {
+            orig_arc_fmt[i] = 0U;
+        }
     }
 
     /* Switch DSP0 HDMI_IN from 32-bit PCM (0) to 2:1 16-bit ES packing (4:HBR for 8ch, 6:BYTE0 for 2ch) */
@@ -202,18 +204,18 @@ int init_module(void)
     saved = 1;
     ((u32_fn)VA_SET_MUTE)(1);
 
-    /* Configure DSP1 ARC(0x7e) for ES [23:8] framing + valid-bit=1 + IEC-60958 CSD0/CSD1 */
+    /* Configure DSP1 ARC for ES [23:8] framing + valid-bit=1 + IEC-60958 CSD0/CSD1 */
     u32 es_out = 1U;
     u32 b0_mode = 1U;
     u32 arc_ch = channels;
-    u32 new_fmt[4] = { 1U, rate, 2U, 0U };
+    u32 new_fmt[TARGET_ARC_FMT_WORDS] = { 1U, rate, 2U };
     ((imc_cmd_fn)VA_IMC_CMD)(AIMC_CMD_STOP, arc_uid);
     ((imc_param_fn)VA_IMC_PARAM)(ARC_CMD_ES_OUT, arc_uid, 4, &es_out);
     ((imc_param_fn)VA_IMC_PARAM)(ARC_CMD_BYTE0_MODE, arc_uid, 4, &b0_mode);
     ((imc_param_fn)VA_IMC_PARAM)(ARC_CMD_CHANNELS, arc_uid, 4, &arc_ch);
-    ((imc_param_fn)VA_IMC_PARAM)(ARC_CMD_OUT_FORMAT, arc_uid, 16, new_fmt);
+    ((imc_param_fn)VA_IMC_PARAM)(ARC_CMD_OUT_FORMAT, arc_uid, sizeof(new_fmt), new_fmt);
     *(volatile u32 *)VA_ARC_ES_FLAG = es_out;
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < TARGET_ARC_FMT_WORDS; i++) {
         arc_fmt_p[i] = new_fmt[i];
     }
 
@@ -288,14 +290,14 @@ void cleanup_module(void)
             if (same_stream) {
                 u32 ch = orig_ch;
                 ((imc_param_fn)VA_IMC_PARAM)(ARC_CMD_CHANNELS, saved_arc_uid, 4, &ch);
-                ((imc_param_fn)VA_IMC_PARAM)(ARC_CMD_OUT_FORMAT, saved_arc_uid, 16, orig_arc_fmt);
-                for (int i = 0; i < 4; i++) {
+                ((imc_param_fn)VA_IMC_PARAM)(ARC_CMD_OUT_FORMAT, saved_arc_uid, sizeof(orig_arc_fmt), orig_arc_fmt);
+                for (int i = 0; i < TARGET_ARC_FMT_WORDS; i++) {
                     arc_fmt_p[i] = orig_arc_fmt[i];
                 }
             } else if (arc_fmt_p[0] == 1U && arc_fmt_p[1] == rate) {
-                u32 pcm_fmt[4] = { 0U, cur_rate ? cur_rate : 48000U, 2U, 0U };
-                ((imc_param_fn)VA_IMC_PARAM)(ARC_CMD_OUT_FORMAT, saved_arc_uid, 16, pcm_fmt);
-                for (int i = 0; i < 4; i++) {
+                u32 pcm_fmt[TARGET_ARC_FMT_WORDS] = { 0U, cur_rate ? cur_rate : 48000U, 2U };
+                ((imc_param_fn)VA_IMC_PARAM)(ARC_CMD_OUT_FORMAT, saved_arc_uid, sizeof(pcm_fmt), pcm_fmt);
+                for (int i = 0; i < TARGET_ARC_FMT_WORDS; i++) {
                     arc_fmt_p[i] = pcm_fmt[i];
                 }
             }
