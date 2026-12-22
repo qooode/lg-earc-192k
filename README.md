@@ -29,7 +29,7 @@ What you actually hear still depends on the player app sending that format and t
 - `node` on the TV, which stock webOS ships. It is looked up on `PATH`, then `/usr/bin/node`, then `/opt/bin/node`. The payload is plain ES5 with no packages. Python is not required. If the TV has it (webOS 22 and later do), it is used for the automatic HDMI handshake refresh; without it you replug the cable once.
 - A 2020 or later set: webOS 5 through 26, CX through G5. The 2019 models (C9, E9, W9, webOS 4.5) route HDMI 2.1 and eARC through an external bridge chip and have no `edid_file_rw`, so the app reports them as unsupported.
 - An eARC sink on the TV's eARC port. Plain ARC is not enough. Sonos Arc, Arc Ultra, Beam Gen 2, or any eARC AV receiver.
-- AV Receiver Fix (optional) additionally needs a helper kernel module built for the TV's exact kernel release. Three are bundled: `6.12.44-352` (C4 / G4, webOS 25/26), `5.4.268-329.ptl4tv.5` (C3 / G3, webOS 25) and `4.4.84-229.kcl4tv.6` (C1, webOS 6.5.3). On any other kernel the toggle shows as unavailable and everything else works without it. Source and porting notes are in [`kmod/`](kmod/).
+- AV Receiver Fix (optional) additionally needs a helper kernel module built for the TV's exact kernel release. Four are bundled: `6.12.44-352` (C4 / G4, webOS 25/26), `5.4.268-329.ptl4tv.5` (C3 / G3, webOS 25), `4.4.84-229.kcl4tv.6` (C1, webOS 6.5.3) and `4.4.84-219.jcl4tvmr.6` (GX). On any other kernel the toggle shows as unavailable and everything else works without it. Source and porting notes are in [`kmod/`](kmod/).
 
 ## Install
 
@@ -187,7 +187,7 @@ The C1 module (`4.4.84`) has to do more than the other two. That SoC has no sing
 | "node runtime not found on this TV" | No `node` on `PATH`, in `/usr/bin` or in `/opt/bin`. |
 | "Homebrew Channel root service unavailable" or "Enable Root execution" | Enable Root execution in Homebrew Channel settings, reboot the TV. |
 | "This LG TV model does not expose /proc HDMI EDID controls" | This firmware has no interface the app can use. |
-| AV receiver plays static on TrueHD or DTS-HD | That is what AV Receiver Fix is for. It needs a helper module for your kernel. Bundled for `6.12.44-352`, `5.4.268-329.ptl4tv.5` and `4.4.84-229.kcl4tv.6`. |
+| AV receiver plays static on TrueHD or DTS-HD | That is what AV Receiver Fix is for. It needs a helper module for your kernel. Bundled for `6.12.44-352`, `5.4.268-329.ptl4tv.5`, `4.4.84-229.kcl4tv.6` and `4.4.84-219.jcl4tvmr.6`. |
 | AV Receiver Fix says "Load Failed" | The module matched the kernel name but refused to load. The reason is shown under the switch and in `--json-status` as `avrFixError`. A fingerprint mismatch means the firmware differs from the one the module was built for. |
 | AV Receiver Fix says "Kernel N/A" and is greyed out | No helper module for this kernel. `--json-status` shows it under `kernelRelease`. `sh install.sh --export-kernel-info` collects what is needed to port one, see [`kmod/PORTING.md`](kmod/PORTING.md). |
 | Stopped working after a firmware update | Open the app once. The main unlock has no kernel dependency. AV Receiver Fix needs a module built for the new kernel. |
@@ -260,7 +260,7 @@ app/
   icon80.png  icon130.png  splash.png
   payload/
     earc_192k.js                 everything that runs on the TV
-    earc_avr_flag_<kernel>.ko    AV Receiver Fix modules (three kernels), built from kmod/
+    earc_avr_flag_<kernel>.ko    AV Receiver Fix modules (four kernels), built from kmod/
 kmod/
   earc_avr_flag.c                module source (GPL-2.0-only)
   targets/<kernel>.h             addresses and fingerprints per kernel build
@@ -271,6 +271,26 @@ build_ipk.py                     packager
 install.sh                       SSH installer / controller
 dist/                            built package and manifest
 ```
+
+### GX input recovery
+
+On the tested GX build (`4.4.84-219.jcl4tvmr.6`), the HDMI driver can report
+`NO_AUDIO` for a 192 kHz DTS-HD carrier. With AV Receiver Fix enabled, the
+watcher checks the firmware image, helper and active HDMI input before briefly
+sampling the driver log. It requires two fresh matching DTS-HD observations.
+The log stays on the TV.
+
+The driver controls are shared across HDMI inputs. The watcher requests eight
+channels before switching to HBR, verifies the input and eARC output and
+releases the controls on stream loss. A child process handles watcher exit
+or timeout. Switching tracks or seeking can take several seconds to reacquire.
+Keep the receiver volume down while testing. Stop playback if you hear static.
+
+Tested on HDMI 4 with eARC on HDMI 2 and a Denon AVR-X3700H. Other input
+ports use the EDID mapping and have only been tested with fixtures.
+Run `node tests/gx-dts.js` from the repository root for the offline tests.
+Rebuilding the GX target updates the watcher's helper checksum. The firmware
+image checksum stays pinned.
 
 ### Kernel module
 

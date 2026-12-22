@@ -222,6 +222,28 @@ def build_target(target_header, clang_bin, readelf_bin, nm_bin):
     }
 
 
+def sync_gx_digest(results):
+    """Keep the GX input guard bound to the ABI-verified helper in this build."""
+    for result in results:
+        if result["target"] != "4.4.84-219.jcl4tvmr.6":
+            continue
+        entry = os.path.join(PAYLOAD_DIR, "earc_192k.js")
+        with open(entry, "rb") as f:
+            source = f.read()
+        digest = result["sha256"].encode("ascii")
+        updated, count = re.subn(
+            rb'var GX_MODULE_SHA256 = "[a-f0-9]{64}";',
+            b'var GX_MODULE_SHA256 = "' + digest + b'";',
+            source,
+        )
+        if count != 1:
+            raise SystemExit("Expected exactly one GX helper digest in earc_192k.js")
+        if updated != source:
+            with open(entry + ".tmp", "wb") as f:
+                f.write(updated)
+            os.replace(entry + ".tmp", entry)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--target", help="Specific kernel release header name (e.g. 6.12.44-352)")
@@ -240,6 +262,7 @@ def main():
         sys.exit("No target headers found in kmod/targets/")
 
     results = [build_target(h, clang_bin, readelf_bin, nm_bin) for h in headers]
+    sync_gx_digest(results)
     print(json.dumps(results, indent=2))
 
 

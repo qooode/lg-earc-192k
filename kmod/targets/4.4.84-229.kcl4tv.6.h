@@ -18,6 +18,9 @@
 #define TARGET_VERMAGIC       "4.4.84-229.kcl4tv.6 SMP preempt mod_unload aarch64"
 #define TARGET_MCMODEL        "large"
 #define TARGET_O20N_ADEC_ES   1
+#define TARGET_ARC_UID        0x7eU
+#define TARGET_ARC_UID_PREFIX 0x03500000U
+#define TARGET_ARC_FMT_WORDS  4
 
 /* struct module layout from stock LG 4.4.84-229.kcl4tv.6 .ko (.gnu.linkonce.this_module) */
 #define TARGET_MODULE_SIZE    0x300
